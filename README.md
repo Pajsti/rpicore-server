@@ -383,3 +383,7 @@ sudo apt update && sudo apt install -y \
 # Installed automatically by install.sh into ~/.rpicore-venv
 click pyyaml psutil "passlib[bcrypt]" paho-mqtt
 ```
+
+## License
+
+[MIT](LICENSE). Spotify Soloist and other third-party programs the installer downloads keep their own licenses.
