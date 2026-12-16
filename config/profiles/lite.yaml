@@ -1,0 +1,25 @@
+# Profil "lite" — Raspberry Pi Zero 2 W, Pi 3 a slabší (≤ 1 GB RAM).
+# Cíl: stabilita a málo RAM/CPU. Ověřeno na Pi Zero 2 W (416 MB RAM, webkamera, DAC, Spotify).
+# Vrstva leží pod ~/.config/rpicore/config.yaml – co si nastavíš sám, má přednost.
+
+ui:
+  status_ms: 4000          # WebUI obnovuje stav každé 4 s
+  snapshot_ms: 8000        # náhled kamery na přehledu každých 8 s
+
+modules:
+  camera:
+    resolution: [640, 480] # 720p na Zero 2 W zamrzlo celé Pi (watchdog reset)
+    fps: 30                # bez překódování (MJPEG z kamery) to Zero zvládne
+    preview_fps: 15
+    preview_scale: [640, 360]
+    preview_transcode: false
+    clips:
+      fps: 30
+      pre_seconds: 15      # RAM ≈ fps × pre × 40 kB ≈ 18 MB
+  utility:
+    monitor_interval: 10
+    history_samples: 30
+    climate:
+      interval: 30
+  automation:
+    poll_interval: 0.5

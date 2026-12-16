@@ -1,0 +1,29 @@
+[Unit]
+Description=rpicore — all-in-one Raspberry Pi home server
+After=network-online.target bluetooth.target sound.target
+Wants=network-online.target bluetooth.target
+
+[Service]
+Type=simple
+User=root
+# Reference only – install.sh writes the real unit with your user and paths.
+Environment=HOME=/home/pi
+Environment=RPICORE_USER=pi
+WorkingDirectory=/home/pi/rpicore
+
+ExecStart=/usr/local/bin/rpicore serve
+ExecStop=/bin/kill -TERM $MAINPID
+
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=30
+
+MemoryMax=180M
+CPUQuota=200%
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rpicore
+
+[Install]
+WantedBy=multi-user.target

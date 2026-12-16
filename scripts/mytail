@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# mytail – jednotné ovládání Tailscale (Funnel + LAN access)
+#
+#   mytail funnel|funn|-f  on|off     veřejný Funnel (80 -> 443, 8888 -> 8443)
+#   mytail lan|-l          on|off     sdílení domácí sítě (LAN) přes tailnet
+#   mytail exit|-e         on|off     Pi jako exit node
+#   mytail status|-s                  stav všeho (výchozí bez argumentů)
+#
+# Rozsah LAN se zjistí z routovací tabulky; přepsat jde proměnnou MYTAIL_LAN_ROUTE
+# (např. MYTAIL_LAN_ROUTE=192.168.0.0/24), nebo v /etc/default/mytail.
+
+[[ -r /etc/default/mytail ]] && . /etc/default/mytail
+LAN_ROUTE="${MYTAIL_LAN_ROUTE:-$(ip -4 route show scope link 2>/dev/null | awk '$3 !~ /^(tailscale|docker|wg)/ && $1 ~ /\// {print $1; exit}')}"
+LAN_ROUTE="${LAN_ROUTE:-192.168.1.0/24}"
+
+if [[ $EUID -ne 0 ]]; then SUDO="sudo"; else SUDO=""; fi
+
+usage() {
+    cat <<USAGE
+Použití:
+  mytail funnel | funn | -f on | off    Veřejný Funnel (localhost:80 -> :443, localhost:8888 -> :8443)
+  mytail lan | -l on | off            LAN access ($LAN_ROUTE)
+  mytail exit | exitnode | -e on | off  Exit node (Pi jako výstupní uzel)
+  mytail status | -s                Stav Funnelu a LAN access
+USAGE
+}
+
+funnel_on() {
+    $SUDO tailscale up
+    $SUDO tailscale funnel --bg --https=443  http://localhost:80
+    $SUDO tailscale funnel --bg --https=8443 http://localhost:8888
+    echo "Funnel ZAPNUTÝ."
+}
+
+funnel_off() {
+    $SUDO tailscale funnel --https=443  off || true
+    $SUDO tailscale funnel --https=8443 off || true
+    echo "Funnel VYPNUTÝ."
+}
+
+lan_on() {
+    $SUDO tailscale set --advertise-routes="$LAN_ROUTE"
+    echo "LAN access ZAPNUTÝ ($LAN_ROUTE)."
+}
+
+lan_off() {
+    $SUDO tailscale set --advertise-routes=
+    echo "LAN access VYPNUTÝ."
+}
+
+exit_on() {
+    $SUDO tailscale set --advertise-exit-node=true
+    echo "Exit node ZAPNUTÝ."
+}
+
+exit_off() {
+    $SUDO tailscale set --advertise-exit-node=false
+    echo "Exit node VYPNUTÝ."
+}
+
+show_status() {
+    echo "Funnel:"
+    tailscale funnel status
+    echo
+    routes=$(tailscale debug prefs 2>/dev/null | python3 -c 'import sys,json; print(",".join(json.load(sys.stdin).get("AdvertiseRoutes") or []))')
+    echo "LAN access:"
+    if [[ ",$routes," == *",$LAN_ROUTE,"* ]]; then
+        echo "ZAPNUTÝ ($LAN_ROUTE)"
+    else
+        echo "VYPNUTÝ"
+    fi
+    echo
+    echo "Exit node:"
+    if [[ "$routes" == *"0.0.0.0/0"* ]]; then
+        echo "ZAPNUTÝ"
+    else
+        echo "VYPNUTÝ"
+    fi
+}
+
+cmd="${1:-status}"
+arg="${2:-}"
+
+case "$cmd" in
+    funnel|funn|-f|--funnel)
+        case "$arg" in
+            on)  funnel_on ;;
+            off) funnel_off ;;
+            *)   echo "Použití: mytail funnel on | off"; exit 1 ;;
+        esac
+        echo; tailscale funnel status
+        ;;
+    lan|-l|--lan)
+        case "$arg" in
+            on)  lan_on ;;
+            off) lan_off ;;
+            *)   echo "Použití: mytail lan on | off"; exit 1 ;;
+        esac
+        ;;
+    exit|exitnode|-e|--exit)
+        case "$arg" in
+            on)  exit_on ;;
+            off) exit_off ;;
+            *)   echo "Použití: mytail exit on | off"; exit 1 ;;
+        esac
+        ;;
+    status|-s|--status)
+        show_status
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    *)
+        usage; exit 1
+        ;;
+esac

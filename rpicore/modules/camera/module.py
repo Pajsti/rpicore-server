@@ -1,0 +1,1055 @@
+"""
+Camera Module v1.1.0
+====================
+MJPEG stream + recording + motion detection + snapshots
+
+Features:
+  - Live MJPEG stream + HTTP server
+  - Auto-recording (vcodec copy → .mkv)
+  - Manual recording start/stop
+  - Snapshot (save current frame as JPEG)
+  - Motion detection (frame diff, no OpenCV needed)
+  - Home/away mode
+
+Config (config.yaml):
+  device:          0
+  resolution:      [1280, 720]
+  fps:             30
+  preview_fps:     15
+  preview_scale:   [640, 360]
+  stream_port:     8080
+  record:          true        # auto-record on start
+  record_dir:      ~/recordings
+  snapshot_dir:    ~/snapshots
+  motion:
+    enabled:       false
+    sensitivity:   25          # 1–100, higher = more sensitive
+    cooldown:      5           # seconds between alerts
+"""
+from __future__ import annotations
+
+import collections
+import json
+import os
+import queue
+import re
+import subprocess
+import threading
+import time
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from socketserver import ThreadingMixIn
+from typing import Any
+
+from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge
+
+DEFAULTS: dict[str, Any] = {
+    "device":        0,
+    # 640x480: on a Pi Zero 2 W a USB webcam at 720p froze the whole Pi
+    # within ~30 s (hardware watchdog reset); 640x480 runs stable.
+    "resolution":    [640, 480],
+    "fps":           30,
+    "preview_fps":   15,
+    "preview_scale": [640, 360],
+    # False = pass the camera's own JPEG frames through (no decode/re-encode).
+    # Re-encoding 720p on a Pi Zero 2 W pegs the CPU and runs it out of RAM.
+    "preview_transcode": False,
+    "stream_port":   8080,
+    "stream_host":   "0.0.0.0",
+    "record":        True,
+    "segment_minutes": 10,     # auto-recording is split into N-minute files
+    "retention_days":  7,      # delete recordings/snapshots older than this (0 = keep)
+    "record_dir":    "~/recordings",
+    "snapshot_dir":  "~/snapshots",
+    "mode":          "away",
+    "motion": {
+        "enabled":     False,
+        "sensitivity": 25,
+        "cooldown":    5,
+        "record":      False,   # save a video clip (with pre-buffer) on motion
+    },
+    # Video clips: the last pre_seconds of frames are always kept in RAM, so a
+    # clip starts *before* the trigger. Frames are muxed as-is (no re-encode).
+    "clips": {
+        "pre_seconds":  15,
+        "post_seconds": 15,
+        "max_seconds":  120,    # a clip extended by repeated triggers stops here
+        "fps":          30,     # frames kept per second (RAM: ~fps*pre*40 kB); the camera may deliver fewer
+    },
+    # Image controls (V4L2). Applied whenever capture starts and live after saving
+    # (apply_controls). Controls the camera does not have are skipped.
+    "controls": {
+        "focus_auto":    True,    # continuous autofocus
+        "focus":         0,       # manual focus position (focus_absolute) when focus_auto is off
+        "exposure_auto": True,    # auto exposure (aperture priority)
+        "exposure":      156,     # manual exposure time in 100 µs units when exposure_auto is off
+        "brightness":    0,
+        "contrast":      128,
+        "power_line":    50,      # mains frequency against flicker: 50 / 60 / 0 = off
+    },
+    # Microphone (e.g. the webcam's). One ffmpeg captures it and encodes MP3;
+    # the stream is shared by live listening, clips and manual recordings
+    # (an ALSA capture device can only be opened by one program).
+    "audio": {
+        "enabled": False,
+        "device":  "",        # "" = auto (first USB capture card), e.g. plughw:CARD=Webcam
+        "rate":    22050,     # Hz — plenty for voice, ~30 % of one Pi Zero core
+        "bitrate": 48,        # kbit/s MP3
+        "gain":    70,        # mic capture level in % (100 % = +60 dB → clipping)
+    },
+}
+
+_MAX_BUF = 8 * 1024 * 1024
+
+
+class _ThreadHTTP(ThreadingMixIn, HTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class _Handler(BaseHTTPRequestHandler):
+    cam: "CameraModule" = None
+
+    def log_message(self, *a): pass
+
+    def do_GET(self):
+        from urllib.parse import urlparse, parse_qs
+        parsed = urlparse(self.path)
+        p = parsed.path
+        qs = parse_qs(parsed.query)
+
+        # token auth — skip for /status (used internally)
+        tok = self.cam._stream_token
+        if p != "/status" and qs.get("token", [""])[0] != tok:
+            self.send_response(401)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"401 Unauthorized - missing or invalid token")
+            return
+
+        if p in ("/stream", "/"):
+            if self.cam._mode == "home":
+                self.send_error(503, "Camera inactive (home mode)")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            delay = 1 / max(self.cam._config.get("preview_fps", 5), 1)
+            try:
+                while True:
+                    with self.cam._lock:
+                        frame = self.cam._latest_jpeg
+                    if frame:
+                        self.wfile.write(
+                            b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+                            + frame + b"\r\n"
+                        )
+                        self.wfile.flush()
+                    time.sleep(delay)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        elif p == "/snapshot":
+            with self.cam._lock:
+                data = self.cam._latest_jpeg
+            if data:
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_error(503, "No frame yet")
+
+        elif p == "/status":
+            body = json.dumps(self.cam.get_status_info()).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        else:
+            self.send_error(404)
+
+
+class CameraModule(BaseModule):
+    INFO = ModuleInfo(
+        name="camera",
+        version="1.1.0",
+        description="MJPEG stream + recording + motion detection",
+        requires_packages=["ffmpeg"],
+    )
+
+    def __init__(self, config: dict, event_bus) -> None:
+        merged = deep_merge(DEFAULTS, config)
+        super().__init__(merged, event_bus)
+        self._server                        = None
+        self._stop_event                    = threading.Event()
+        self._lock                          = threading.Lock()
+        self._proc_lock                     = threading.Lock()
+        self._latest_jpeg: bytes | None     = None
+        self._prev_jpeg: bytes | None       = None
+        self._last_frame_time: float | None = None
+        self._ffmpeg_proc                   = None
+        self._manual_rec_proc               = None
+        self._manual_rec_lock               = threading.Lock()
+        self._manual_rec_path: str | None   = None
+        self._manual_rec_stop               = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._mode: str                     = merged.get("mode", "away")
+        self._current_rec: str | None       = None
+        self._motion_last_alert: float      = 0.0
+        self._motion_count: int             = 0
+        self._ring: collections.deque       = collections.deque()   # (t, jpeg)
+        self._ring_last: float              = 0.0
+        self._clip_lock                     = threading.Lock()
+        self._clip_q: queue.Queue | None    = None
+        self._clip_until: float             = 0.0
+        self._clip_started: float           = 0.0
+        self._clip_path: str | None         = None
+        self._clip_audio: list | None       = None   # MP3 chunks for the running clip
+        self._audio_lock                    = threading.Lock()
+        self._audio_proc                    = None
+        self._aring: collections.deque      = collections.deque()   # (t, mp3 chunk)
+        self._audio_subs: set               = set()
+        self._audio_error: str              = ""
+        self._audio_dev: str                = ""
+        self._manual_audio_f                = None   # open file while recording manually
+        self._manual_audio_path: str | None = None
+        # stream auth token — persistent across restarts.
+        # First run: generated and saved to config.yaml via bus event.
+        # Subsequent runs: loaded from merged config.
+        import secrets as _sec
+        self._stream_token: str = (
+            config.get("stream_token") or _sec.token_urlsafe(24)
+        )
+        self._config["stream_token"] = self._stream_token
+
+    # ── lifecycle ──────────────────────────────────────────────────────────────
+
+    def load(self) -> None:
+        self._bus.on("camera.set_mode",    lambda d: self.set_mode(d.get("mode", "away")))
+        self._bus.on("camera.toggle_mode", lambda _: self.toggle_mode())
+        self._bus.on("camera.save_clip",   self._on_clip_event)
+        # Persist generated token to config.yaml so it survives restarts
+        self._bus.emit("_core.module_config_changed", {
+            "module": "camera",
+            "config": {"stream_token": self._stream_token},
+        })
+
+    def start(self) -> None:
+        self._stop_event.clear()
+        self._mode = self._config.get("mode", "away")
+        self._start_http_server()
+
+        t = threading.Thread(target=self._capture_loop, daemon=True, name="camera-capture")
+        t.start()
+        self._threads.append(t)
+
+        t = threading.Thread(target=self._retention_loop, daemon=True, name="camera-retention")
+        t.start()
+        self._threads.append(t)
+
+        t = threading.Thread(target=self._audio_loop, daemon=True, name="camera-audio")
+        t.start()
+        self._threads.append(t)
+
+        w, h = self._config.get("resolution", [1280, 720])
+        fps = self._config.get("fps", 15)
+        dev = self._config.get("device", 0)
+        self.log.info("Camera started — /dev/video%s  %dx%d@%dfps  mode=%s", dev, w, h, fps, self._mode)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._kill_ffmpeg()
+        self._kill_audio()
+        self.stop_recording()
+        if self._server:
+            self._server.shutdown()
+            self._server.server_close()   # release the port so restart can rebind
+            self._server = None
+        for t in self._threads:
+            t.join(timeout=3)
+        self._threads.clear()
+        self.log.info("Camera stopped")
+
+    # ── HTTP server ────────────────────────────────────────────────────────────
+
+    def _start_http_server(self) -> None:
+        handler = type("H", (_Handler,), {"cam": self})
+        host = self._config.get("stream_host", "0.0.0.0")
+        port = self._config.get("stream_port", 8080)
+        try:
+            self._server = _ThreadHTTP((host, port), handler)
+            t = threading.Thread(target=self._server.serve_forever, daemon=True, name="camera-http")
+            t.start()
+            self._threads.append(t)
+            self.log.info("Camera HTTP → http://%s:%s/stream", host, port)
+        except OSError as exc:
+            self.log.error("Camera HTTP bind failed %s:%s — %s", host, port, exc)
+
+    # ── capture loop ───────────────────────────────────────────────────────────
+
+    def _capture_loop(self) -> None:
+        while not self._stop_event.is_set():
+            if self._mode == "home":
+                self._stop_event.wait(1.0)
+                continue
+            try:
+                self._run_ffmpeg()
+            except Exception as exc:
+                self.log.error("Capture loop error: %s", exc)
+            if not self._stop_event.is_set():
+                self._stop_event.wait(3.0)
+
+    def _build_cmd(self) -> tuple[list[str], str | None]:
+        dev = self._config.get("device", 0)
+        w, h = self._config.get("resolution", [1280, 720])
+        fps = self._config.get("fps", 15)
+        pfps = self._config.get("preview_fps", 5)
+        pscale = self._config.get("preview_scale", [640, 360])
+        devp = f"/dev/video{dev}"
+
+        cmd = [
+            "ffmpeg", "-loglevel", "error", "-threads", "1",
+            "-f", "v4l2", "-input_format", "mjpeg",
+            "-video_size", f"{w}x{h}", "-framerate", str(fps),
+            "-i", devp,
+        ]
+
+        rec_path = None
+        if self._config.get("record", True):
+            rec_dir = Path(self._config.get("record_dir", "~/recordings")).expanduser()
+            rec_dir.mkdir(parents=True, exist_ok=True)
+            seg = max(1, int(self._config.get("segment_minutes", 10))) * 60
+            # strftime pattern → one file per segment instead of one ever-growing file
+            rec_path = str(rec_dir / "rec_%Y%m%d_%H%M%S.mkv")
+            cmd += ["-map", "0:v", "-vcodec", "copy",
+                    "-f", "segment", "-segment_time", str(seg),
+                    "-reset_timestamps", "1", "-strftime", "1", rec_path]
+
+        if self._config.get("preview_transcode", False):
+            vf = f"scale={pscale[0]}:{pscale[1]},fps={pfps}" if pscale else f"fps={pfps}"
+            cmd += ["-map", "0:v", "-threads", "1", "-vf", vf, "-q:v", "8",
+                    "-f", "mjpeg", "pipe:1"]
+        else:
+            # camera JPEGs as-is; mjpeg2jpeg adds the Huffman tables some
+            # webcams omit so browsers can show the frames. The stream
+            # handler already limits what is sent to preview_fps.
+            cmd += ["-map", "0:v", "-c:v", "copy", "-bsf:v", "mjpeg2jpeg",
+                    "-f", "mjpeg", "pipe:1"]
+        return cmd, rec_path
+
+    # ── image controls (V4L2) ──────────────────────────────────────────────────
+
+    def _ctl_cfg(self) -> dict:
+        return {**DEFAULTS["controls"], **(self._config.get("controls") or {})}
+
+    def _v4l2(self, *args: str, timeout: float = 5) -> str:
+        dev = f"/dev/video{self._config.get('device', 0)}"
+        r = subprocess.run(["v4l2-ctl", "-d", dev, *args], capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout).strip()[:200] or "v4l2-ctl selhal")
+        return r.stdout
+
+    def camera_controls(self) -> dict:
+        """Ovládací prvky kamery (rozsahy + aktuální hodnoty) a uložená nastavení."""
+        ctrls = {}
+        try:
+            for line in self._v4l2("--list-ctrls").splitlines():
+                m = re.match(r"\s*(\w+)\s+0x[0-9a-f]+\s+\((\w+)\)\s*:(.*)", line)
+                if not m:
+                    continue
+                d = {"type": m.group(2)}
+                for k, v in re.findall(r"(\w+)=(-?\d+)", m.group(3)):
+                    d[k] = int(v)
+                d["inactive"] = "inactive" in m.group(3)
+                ctrls[m.group(1)] = d
+            err = None
+        except Exception as e:
+            err = str(e)
+        return {"controls": ctrls, "config": self._ctl_cfg(), "error": err}
+
+    def apply_controls(self) -> dict:
+        """Nastaví ostření, expozici, jas… podle konfigurace (i za běhu). Vrací chyby jednotlivých prvků."""
+        c = self._ctl_cfg()
+        have = self.camera_controls()["controls"]
+        want: list[tuple[str, int]] = []
+        def add(name, value):
+            if name in have and value is not None:
+                lo, hi = have[name].get("min"), have[name].get("max")
+                v = int(value)
+                if lo is not None and hi is not None:
+                    v = max(lo, min(hi, v))
+                want.append((name, v))
+        add("power_line_frequency", {50: 1, 60: 2, 0: 0}.get(int(c.get("power_line") or 0), 1))
+        add("brightness", c.get("brightness"))
+        add("contrast", c.get("contrast"))
+        # Auto režimy nejdřív – ruční hodnota jde nastavit až po jejich vypnutí.
+        add("focus_automatic_continuous", 1 if c.get("focus_auto") else 0)
+        if not c.get("focus_auto"):
+            add("focus_absolute", c.get("focus"))
+        add("auto_exposure", 3 if c.get("exposure_auto") else 1)
+        if not c.get("exposure_auto"):
+            add("exposure_time_absolute", c.get("exposure"))
+        errors = {}
+        for name, v in want:
+            try:
+                self._v4l2("-c", f"{name}={v}")
+            except Exception as e:
+                errors[name] = str(e)
+        if errors:
+            self.log.warning("Camera controls: %s", errors)
+        return {"ok": not errors, "applied": dict(want), "errors": errors}
+
+    def _run_ffmpeg(self) -> None:
+        dev = self._config.get("device", 0)
+        devp = f"/dev/video{dev}"
+        if not Path(devp).exists():
+            self.log.error("Camera device %s not found.", devp)
+            self._stop_event.wait(10.0)
+            return
+        try:
+            self.apply_controls()
+        except Exception as e:
+            self.log.warning("Camera controls not applied: %s", e)
+
+        cmd, rec_path = self._build_cmd()
+        self._current_rec = rec_path
+        if rec_path:
+            self.log.info("Recording → %s", rec_path)
+
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with self._proc_lock:
+            self._ffmpeg_proc = proc
+
+        def _log_stderr():
+            try:
+                for raw in proc.stderr:
+                    line = raw.decode(errors="replace").strip()
+                    if line:
+                        self.log.warning("ffmpeg: %s", line)
+            except Exception:
+                pass
+
+        stderr_t = threading.Thread(target=_log_stderr, daemon=True, name="camera-stderr")
+        stderr_t.start()
+        self._threads.append(stderr_t)
+
+        buf = b""
+        frames = 0
+
+        while not self._stop_event.is_set() and self._mode != "home":
+            if proc.poll() is not None:
+                self.log.warning("ffmpeg exited (rc=%s)", proc.returncode)
+                break
+            try:
+                chunk = proc.stdout.read(65536)
+            except Exception:
+                break
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > _MAX_BUF:
+                buf = b""
+                continue
+            while True:
+                s = buf.find(b"\xff\xd8")
+                e = buf.find(b"\xff\xd9", s + 2) if s != -1 else -1
+                if s == -1 or e == -1:
+                    break
+                frame = buf[s:e+2]
+                buf = buf[e+2:]
+                with self._lock:
+                    self._prev_jpeg = self._latest_jpeg
+                    self._latest_jpeg = frame
+                    self._last_frame_time = time.monotonic()
+                frames += 1
+                if frames == 1:
+                    self.log.info("First frame ✓ (%d bytes)", len(frame))
+                self._clip_feed(frame)
+                # motion detection on every frame
+                self._check_motion(frame)
+
+        self._kill_ffmpeg()
+        self._current_rec = None
+
+    def _kill_ffmpeg(self) -> None:
+        with self._proc_lock:
+            proc = self._ffmpeg_proc
+            self._ffmpeg_proc = None
+        if proc is None:
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    # ── motion detection ───────────────────────────────────────────────────────
+
+    def _check_motion(self, frame: bytes) -> None:
+        mot = self._config.get("motion", {})
+        if not mot.get("enabled", False):
+            return
+        with self._lock:
+            prev = self._prev_jpeg
+        if prev is None or prev == frame:
+            return
+
+        now = time.monotonic()
+        cooldown = mot.get("cooldown", 5)
+        if now - self._motion_last_alert < cooldown:
+            return
+
+        # Simple frame diff using raw JPEG byte comparison
+        # Not pixel-perfect but very fast, no OpenCV needed
+        # Compares JPEG size difference as proxy for scene change
+        sensitivity = mot.get("sensitivity", 25)
+        size_diff = abs(len(frame) - len(prev))
+        threshold = max(500, int(len(prev) * (1 - sensitivity / 100) * 0.05))
+
+        if size_diff > threshold:
+            self._motion_last_alert = now
+            self._motion_count += 1
+            self.log.info("Motion detected! (diff=%d bytes)", size_diff)
+            # auto-snapshot on motion – before the event, so push clients get the picture
+            snap = None
+            try:
+                snap = self.take_snapshot()
+            except Exception as e:
+                self.log.warning("Motion snapshot failed: %s", e)
+            self._bus.emit("camera.motion", {
+                "timestamp": datetime.now().isoformat(),
+                "count":     self._motion_count,
+                "snapshot":  snap,
+                "mode":      self._mode,
+            })
+            if mot.get("record"):
+                try:
+                    self.save_clip(reason="pohyb")
+                except Exception as e:
+                    self.log.warning("Motion clip failed: %s", e)
+
+    # ── clips (pre-buffered video) ─────────────────────────────────────────────
+
+    def _clip_cfg(self) -> dict:
+        return {**DEFAULTS["clips"], **(self._config.get("clips") or {})}
+
+    def _clip_feed(self, frame: bytes) -> None:
+        c = self._clip_cfg()
+        now = time.monotonic()
+        if now - self._ring_last < 0.95 / max(1, int(c["fps"])):
+            return                      # sample down to clips.fps
+        self._ring_last = now
+        self._ring.append((now, frame))
+        pre = float(c["pre_seconds"])
+        while self._ring and now - self._ring[0][0] > pre:
+            self._ring.popleft()
+        q = self._clip_q
+        if q is not None:
+            q.put((now, frame))
+
+    def _on_clip_event(self, data: dict) -> None:
+        try:
+            self.save_clip(data.get("seconds"), data.get("reason") or "automatizace")
+        except Exception as exc:
+            self.log.warning("Clip (event) failed: %s", exc)
+
+    def save_clip(self, post_seconds=None, reason: str = "ručně") -> str:
+        """Save a clip: the buffered last pre_seconds + post_seconds from now.
+        Calling it while a clip is being recorded extends that clip."""
+        c = self._clip_cfg()
+        post = float(post_seconds if post_seconds not in (None, "") else c["post_seconds"])
+        post = max(1.0, min(post, float(c["max_seconds"])))
+        now = time.monotonic()
+        with self._clip_lock:
+            if self._clip_q is not None:
+                limit = self._clip_started + float(c["max_seconds"])
+                self._clip_until = min(limit, max(self._clip_until, now + post))
+                return self._clip_path
+            ring = list(self._ring)
+            pre = [f for _, f in ring]
+            if not pre:
+                raise RuntimeError("Kamera teď nemá obraz (režim Doma nebo nepřipojená)")
+            rec_dir = Path(self._config.get("record_dir", "~/recordings")).expanduser()
+            rec_dir.mkdir(parents=True, exist_ok=True)
+            path = rec_dir / f"clip_{datetime.now():%Y%m%d_%H%M%S}.mkv"
+            self._clip_q = queue.Queue()
+            # real rate of the kept frames (a webcam often delivers fewer fps
+            # than configured) — muxing at the nominal rate would play too fast
+            span = ring[-1][0] - ring[0][0]
+            fps = (len(ring) - 1) / span if len(ring) > 1 and span > 0 else float(c["fps"])
+            fps = round(max(0.5, min(fps, float(c["fps"]))), 2)
+            self._clip_started = ring[0][0]
+            self._clip_until = now + post
+            self._clip_path = str(path)
+            self._clip_audio = ([ch for t, ch in list(self._aring) if t >= ring[0][0]]
+                                if self._audio_running() else None)
+        threading.Thread(target=self._clip_worker, args=(pre, path, fps, reason),
+                         daemon=True, name="camera-clip").start()
+        self.log.info("Clip started (%s) → %s", reason, path)
+        return str(path)
+
+    def _clip_worker(self, pre: list, path: Path, fps: float, reason: str) -> None:
+        tmp = path.with_name("." + path.name)          # hidden until finished
+        proc = subprocess.Popen(
+            ["ffmpeg", "-loglevel", "error", "-y", "-f", "mjpeg", "-framerate", str(fps),
+             "-i", "pipe:0", "-c:v", "copy", "-f", "matroska", str(tmp)],
+            stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        frames = 0
+        t_first = self._clip_started            # capture time of the first (pre-buffered) frame
+        t_last = t_first
+        try:
+            for f in pre:
+                proc.stdin.write(f); frames += 1
+            # Frames carry their capture time: writing the pre-buffer to the SD
+            # card can lag seconds behind, so the end is decided per frame, not
+            # by the wall clock — otherwise the queued "after" part would be lost.
+            q = self._clip_q
+            while not self._stop_event.is_set():
+                try:
+                    t, f = q.get(timeout=0.5)
+                except queue.Empty:
+                    with self._clip_lock:
+                        if time.monotonic() >= self._clip_until:
+                            break
+                    continue
+                with self._clip_lock:
+                    until = self._clip_until
+                if t > until:
+                    break
+                proc.stdin.write(f); frames += 1; t_last = t
+        except (BrokenPipeError, OSError) as exc:
+            self.log.warning("Clip writer: %s", exc)
+        finally:
+            with self._clip_lock:
+                self._clip_q = None
+                self._clip_path = None
+                audio, self._clip_audio = self._clip_audio, None
+            try:
+                # communicate() closes stdin itself (closing it first makes it
+                # raise on Linux) and drains stderr
+                err = proc.communicate(timeout=30)[1].decode(errors="replace").strip()
+            except subprocess.TimeoutExpired:
+                proc.kill(); err = "timeout"
+            except (BrokenPipeError, OSError, ValueError) as exc:
+                proc.wait(timeout=10); err = str(exc)
+        if proc.returncode == 0 and tmp.exists():
+            # After motion the camera often delivers a different rate than the pre-buffer was
+            # measured at → rescale video timestamps to the real capture span (stream copy).
+            real_span = t_last - t_first
+            if frames > 1 and real_span > 1:
+                real_fps = (frames - 1) / real_span
+                if abs(real_fps / fps - 1) > 0.05:
+                    self._rescale_video(tmp, fps / real_fps)
+                    fps = real_fps
+            if audio:
+                self._mux_audio(tmp, b"".join(audio))
+            tmp.rename(path)
+            secs = round(frames / fps, 1)
+            self.log.info("Clip saved (%s, %s s) → %s", reason, secs, path)
+            self._bus.emit("camera.clip_saved", {"path": str(path), "reason": reason, "seconds": secs})
+        else:
+            tmp.unlink(missing_ok=True)
+            self.log.error("Clip failed (rc=%s): %s", proc.returncode, err[:200])
+
+    # ── audio (microphone) ─────────────────────────────────────────────────────
+
+    def _audio_cfg(self) -> dict:
+        return {**DEFAULTS["audio"], **(self._config.get("audio") or {})}
+
+    def _audio_wanted(self) -> bool:
+        return (bool(self._audio_cfg()["enabled"]) and self._mode != "home"
+                and not self._stop_event.is_set())
+
+    def _audio_running(self) -> bool:
+        with self._audio_lock:
+            return self._audio_proc is not None and self._audio_proc.poll() is None
+
+    @staticmethod
+    def _find_capture_card() -> str:
+        """ALSA id of the first USB card that can record (e.g. 'Webcam')."""
+        import re
+        try:
+            cards = Path("/proc/asound/cards").read_text()
+        except OSError:
+            return ""
+        found = ""
+        for num, cid, kind in re.findall(r"^\s*(\d+)\s+\[(\S+)\s*\]:\s*(\S+)", cards, re.M):
+            if Path(f"/proc/asound/card{num}/pcm0c").exists():
+                if "USB" in kind:
+                    return cid
+                found = found or cid
+        return found
+
+    def _audio_gain(self, card: str, gain: int) -> None:
+        for ctl in ("Mic", "Capture"):
+            r = subprocess.run(["amixer", "-q", "-c", card, "sset", ctl, f"{int(gain)}%"],
+                               capture_output=True, text=True)
+            if r.returncode == 0:
+                return
+
+    @staticmethod
+    def _card_present(card: str) -> bool:
+        """True when ALSA knows a card with this id (/proc/asound/<id> exists)."""
+        return not card or os.path.exists(f"/proc/asound/{card}")
+
+    def _audio_loop(self) -> None:
+        backoff = 5
+        while not self._stop_event.is_set():
+            if not self._audio_wanted():
+                self._audio_error = ""
+                self._stop_event.wait(1)
+                continue
+            c = self._audio_cfg()
+            dev = c.get("device") or ""
+            card = dev.split("CARD=")[-1].split(",")[0] if "CARD=" in dev else ""
+            if not dev:
+                card = self._find_capture_card()
+                dev = f"plughw:CARD={card}" if card else ""
+            if not dev or not self._card_present(card):
+                # webcam unplugged: don't spawn ffmpeg every few seconds (CPU/RAM bursts made
+                # Spotify stutter on a Pi Zero) – just look for the card again later
+                self._audio_error = "Mikrofon nenalezen"
+                self._stop_event.wait(30)
+                continue
+            self._audio_dev = dev
+            gain = int(c["gain"])
+            if card:
+                self._audio_gain(card, gain)
+            proc = subprocess.Popen(
+                ["ffmpeg", "-loglevel", "error", "-f", "alsa", "-ac", "1", "-ar", str(int(c["rate"])),
+                 "-i", dev, "-c:a", "libmp3lame", "-b:a", f"{int(c['bitrate'])}k", "-f", "mp3", "pipe:1"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            with self._audio_lock:
+                self._audio_proc = proc
+
+            def _err(pr=proc):
+                for raw in pr.stderr:
+                    line = raw.decode(errors="replace").strip()
+                    if line:
+                        self._audio_error = line[:200]
+                        self.log.warning("audio ffmpeg: %s", line)
+            threading.Thread(target=_err, daemon=True, name="camera-audio-err").start()
+            self.log.info("Microphone on (%s, %s Hz, %s kbit/s)", dev, c["rate"], c["bitrate"])
+            self._audio_error = ""
+            started = time.monotonic()
+            try:
+                while self._audio_wanted():
+                    chunk = os.read(proc.stdout.fileno(), 4096)
+                    if not chunk:
+                        break
+                    self._audio_push(chunk)
+                    g = int(self._audio_cfg()["gain"])
+                    if g != gain and card:
+                        gain = g
+                        self._audio_gain(card, gain)
+            except OSError:
+                pass
+            finally:
+                self._kill_audio()
+            if self._audio_wanted():
+                # ran fine for a while → quick retry; failing right away → back off up to 5 min
+                backoff = 5 if time.monotonic() - started > 60 else min(backoff * 2, 300)
+                self.log.warning("Microphone stopped — retrying in %d s", backoff)
+                self._stop_event.wait(backoff)
+
+    def _kill_audio(self) -> None:
+        with self._audio_lock:
+            proc, self._audio_proc = self._audio_proc, None
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
+
+    def _audio_push(self, chunk: bytes) -> None:
+        now = time.monotonic()
+        keep = float(self._clip_cfg()["pre_seconds"]) + 1
+        self._aring.append((now, chunk))
+        while self._aring and now - self._aring[0][0] > keep:
+            self._aring.popleft()
+        for q in list(self._audio_subs):
+            try:
+                q.put_nowait(chunk)
+            except queue.Full:
+                pass                    # slow listener: drop, don't block capture
+        with self._clip_lock:
+            if self._clip_audio is not None and now <= self._clip_until:
+                self._clip_audio.append(chunk)
+        with self._audio_lock:
+            if self._manual_audio_f:
+                try:
+                    self._manual_audio_f.write(chunk)
+                except OSError:
+                    pass
+
+    def audio_subscribe(self) -> queue.Queue:
+        """Queue of live MP3 chunks for one listener (webui /rpicore/audio)."""
+        if not self._audio_running():
+            raise RuntimeError(self._audio_error or "Zvuk neběží (vypnutý v nastavení nebo režim Doma)")
+        q: queue.Queue = queue.Queue(maxsize=200)
+        self._audio_subs.add(q)
+        return q
+
+    def audio_unsubscribe(self, q) -> None:
+        self._audio_subs.discard(q)
+
+    def audio_status(self) -> dict:
+        return {"enabled": bool(self._audio_cfg()["enabled"]), "running": self._audio_running(),
+                "device": self._audio_dev, "error": self._audio_error,
+                "listeners": len(self._audio_subs), "gain": int(self._audio_cfg()["gain"])}
+
+    def _rescale_video(self, video: Path, factor: float) -> bool:
+        """Multiply video timestamps by *factor* in place (ffmpeg -itsscale, no re-encode)."""
+        out = video.with_name(video.stem + ".ts.mkv")
+        try:
+            r = subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-itsscale", f"{factor:.5f}", "-i", str(video),
+                                "-c", "copy", "-f", "matroska", str(out)], capture_output=True, text=True, timeout=60)
+            if r.returncode == 0 and out.exists():
+                os.replace(out, video)
+                return True
+            self.log.warning("Clip rescale failed: %s", r.stderr.strip()[:200])
+        except Exception as exc:
+            self.log.warning("Clip rescale failed: %s", exc)
+        finally:
+            out.unlink(missing_ok=True)
+        return False
+
+    def _mux_audio(self, video: Path, mp3: bytes) -> bool:
+        """Add an MP3 track to a video-only MKV in place (stream copy, no re-encode)."""
+        apath = video.with_name(video.stem + ".tmp.mp3")
+        out = video.with_name(video.stem + ".av.mkv")
+        try:
+            apath.write_bytes(mp3)
+            r = subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(video), "-i", str(apath),
+                                "-map", "0:v", "-map", "1:a", "-c", "copy", "-f", "matroska", str(out)],
+                               capture_output=True, text=True, timeout=60)
+            if r.returncode == 0 and out.exists():
+                os.replace(out, video)
+                return True
+            self.log.warning("Audio mux failed: %s", r.stderr.strip()[:200])
+        except Exception as exc:
+            self.log.warning("Audio mux failed: %s", exc)
+        finally:
+            apath.unlink(missing_ok=True)
+            out.unlink(missing_ok=True)
+        return False
+
+    def clip_status(self) -> dict:
+        with self._clip_lock:
+            active = self._clip_q is not None
+            left = max(0.0, self._clip_until - time.monotonic()) if active else 0.0
+            return {"active": active, "path": self._clip_path, "remaining_s": round(left, 1),
+                    "buffered_s": round(self._ring[-1][0] - self._ring[0][0], 1) if len(self._ring) > 1 else 0.0}
+
+    # ── retention ──────────────────────────────────────────────────────────────
+
+    def _retention_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.cleanup_old_files()
+            except Exception as exc:
+                self.log.warning("Retention cleanup failed: %s", exc)
+            self._stop_event.wait(3600)
+
+    def cleanup_old_files(self) -> int:
+        """Delete recordings/snapshots older than retention_days. Returns count."""
+        days = float(self._config.get("retention_days", 7) or 0)
+        if days <= 0:
+            return 0
+        cutoff = time.time() - days * 86400
+        removed = 0
+        for key, default in (("record_dir", "~/recordings"), ("snapshot_dir", "~/snapshots")):
+            d = Path(self._config.get(key, default)).expanduser()
+            if not d.is_dir():
+                continue
+            for f in d.iterdir():
+                if (f.is_file() and f.suffix.lower() in (".mkv", ".mp4", ".jpg", ".jpeg")
+                        and f.stat().st_mtime < cutoff and str(f) != self._manual_rec_path):
+                    f.unlink(missing_ok=True)
+                    removed += 1
+        if removed:
+            self.log.info("Retention: removed %d old file(s)", removed)
+        return removed
+
+    # ── manual recording ───────────────────────────────────────────────────────
+    # The capture ffmpeg already owns /dev/videoN (V4L2 devices are exclusive),
+    # so manual recording muxes the frames we already decode instead of opening
+    # the camera a second time.
+
+    def start_recording(self, filename: str | None = None) -> str:
+        """Start a manual recording from the live preview frames."""
+        with self._manual_rec_lock:
+            if self._manual_rec_proc and self._manual_rec_proc.poll() is None:
+                raise RuntimeError("Manual recording already running")
+            if self._mode == "home":
+                raise RuntimeError("Camera is in home mode (inactive)")
+            with self._lock:
+                if self._latest_jpeg is None:
+                    raise RuntimeError("No frames yet — is the camera streaming?")
+
+            pfps = max(int(self._config.get("preview_fps", 5)), 1)
+            rec_dir = Path(self._config.get("record_dir", "~/recordings")).expanduser()
+            rec_dir.mkdir(parents=True, exist_ok=True)
+            path = filename or str(rec_dir / f"manual_{datetime.now():%Y%m%d_%H%M%S}.mkv")
+
+            proc = subprocess.Popen([
+                "ffmpeg", "-loglevel", "error", "-y",
+                "-f", "mjpeg", "-framerate", str(pfps), "-i", "pipe:0",
+                "-vcodec", "copy", path,
+            ], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+            self._manual_rec_proc = proc
+            self._manual_rec_path = path
+            self._manual_rec_stop.clear()
+            if self._audio_running():
+                apath = str(Path(path).with_name("." + Path(path).stem + ".mp3"))
+                with self._audio_lock:
+                    self._manual_audio_f = open(apath, "wb")
+                    self._manual_audio_path = apath
+            threading.Thread(target=self._manual_rec_feed, args=(proc, pfps),
+                             daemon=True, name="camera-manual-rec").start()
+            self.log.info("Manual recording started → %s", path)
+            return path
+
+    def _manual_rec_feed(self, proc, fps: int) -> None:
+        delay = 1 / fps
+        try:
+            while not self._manual_rec_stop.is_set() and proc.poll() is None:
+                with self._lock:
+                    frame = self._latest_jpeg
+                if frame:
+                    proc.stdin.write(frame)
+                self._manual_rec_stop.wait(delay)
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            try:
+                proc.stdin.close()   # EOF → ffmpeg finalises the file
+            except Exception:
+                pass
+
+    def stop_recording(self) -> str | None:
+        """Stop manual recording and return the file path."""
+        with self._manual_rec_lock:
+            proc = self._manual_rec_proc
+            path = self._manual_rec_path
+            self._manual_rec_proc = None
+            self._manual_rec_path = None
+        if proc is None:
+            return None
+        self._manual_rec_stop.set()
+        with self._audio_lock:
+            af, apath = self._manual_audio_f, self._manual_audio_path
+            self._manual_audio_f = self._manual_audio_path = None
+        if af:
+            af.close()
+        try:
+            proc.wait(timeout=8)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        if apath:
+            try:
+                data = Path(apath).read_bytes()
+                if data and Path(path).exists():
+                    self._mux_audio(Path(path), data)
+            finally:
+                Path(apath).unlink(missing_ok=True)
+        self.log.info("Manual recording stopped → %s", path)
+        return path
+
+    def is_recording(self) -> bool:
+        with self._manual_rec_lock:
+            return self._manual_rec_proc is not None and self._manual_rec_proc.poll() is None
+
+    # ── snapshot ───────────────────────────────────────────────────────────────
+
+    def take_snapshot(self, path: str | None = None) -> str:
+        """Save current frame as JPEG to snapshot_dir."""
+        snap_dir = Path(self._config.get("snapshot_dir", "~/snapshots")).expanduser()
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        fname = path or str(snap_dir / f"snap_{datetime.now():%Y%m%d_%H%M%S}.jpg")
+        with self._lock:
+            data = self._latest_jpeg
+        if not data:
+            raise RuntimeError("No frame available")
+        Path(fname).write_bytes(data)
+        self.log.info("Snapshot saved → %s", fname)
+        return fname
+
+    # ── home/away mode ─────────────────────────────────────────────────────────
+
+    def set_mode(self, mode: str) -> None:
+        if mode not in ("home", "away"):
+            raise ValueError(f"Invalid mode: {mode!r}")
+        old, self._mode = self._mode, mode
+        self._config["mode"] = mode
+        self._persist("mode")
+        self.log.info("Camera mode: %s → %s", old, mode)
+        self._bus.emit("camera.mode_changed", {"mode": mode})
+        if mode == "home":
+            self._kill_ffmpeg()
+            self._kill_audio()          # the microphone goes off with the picture
+            with self._lock:
+                self._latest_jpeg = None
+                self._last_frame_time = None
+            self._ring.clear()
+            self._aring.clear()
+
+    def get_mode(self) -> str:
+        return self._mode
+
+    def toggle_mode(self) -> str:
+        new = "away" if self._mode == "home" else "home"
+        self.set_mode(new)
+        return new
+
+    # ── status ─────────────────────────────────────────────────────────────────
+
+    def get_status_info(self) -> dict:
+        base = super().get_status_info()
+        w, h = self._config.get("resolution", [1280, 720])
+        base.update({
+            "mode":           self._mode,
+            "resolution":     f"{w}x{h}",
+            "fps":            self._config.get("fps", 15),
+            "preview_fps":    self._config.get("preview_fps", 5),
+            "stream_port":    self._config.get("stream_port", 8080),
+            "auto_recording": self._current_rec,
+            "manual_recording": self._manual_rec_path,
+            "is_recording":   self.is_recording(),
+            "clip":           self.clip_status(),
+            "audio":          self.audio_status(),
+            "retention_days": self._config.get("retention_days", 7),
+            "motion_enabled": self._config.get("motion", {}).get("enabled", False),
+            "motion_count":   self._motion_count,
+            "stream_token":   self._stream_token,
+            "has_frame":      self._latest_jpeg is not None,
+            "frame_age_s":    round(time.monotonic() - self._last_frame_time, 1)
+                              if self._last_frame_time is not None else None,
+        })
+        return base
+
+    def get_commands(self) -> dict[str, str]:
+        return {
+            "mode home":       "Disable camera",
+            "mode away":       "Enable camera",
+            "mode toggle":     "Toggle home/away",
+            "start_recording": "Start manual recording",
+            "stop_recording":  "Stop manual recording",
+            "take_snapshot":   "Save snapshot",
+            "save_clip":       "Save clip (pre-buffer + N s)",
+        }

@@ -1,0 +1,143 @@
+# Operations
+
+## Install
+
+```bash
+git clone https://github.com/Pajsti/rpicore-server.git rpicore && cd rpicore
+bash install.sh
+```
+
+The installer asks for sudo itself and offers four modes:
+
+1. **Install / update** – apt packages, Python venv (`~/.rpicore-venv`), the `rpicore` and
+   `reset_usb` commands, the systemd service with autostart, and the performance profile.
+2. **Verify** – checks everything and changes nothing.
+3. **Dependencies only** – apt and pip, no service.
+4. **Change profile** – switch lite ↔ smooth and restart the service.
+
+It then asks about each optional component (Pi-hole, cloudflared, WireGuard, MPD and audio, Spotify
+Connect, Google Cast, camera). When your `config.yaml` overrides values a profile sets, it lists them
+and asks whether to use the profile's values.
+
+Install Tailscale from its apt repository (it stays updated with `apt upgrade`):
+
+```bash
+curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg | sudo tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null
+curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.tailscale-keyring.list | sudo tee /etc/apt/sources.list.d/tailscale.list
+sudo apt update && sudo apt install tailscale
+```
+
+A subnet router / exit node also needs IP forwarding (`/etc/sysctl.d/99-tailscale.conf`:
+`net.ipv4.ip_forward = 1`, `net.ipv6.conf.all.forwarding = 1`).
+
+## Profiles
+
+| | **lite** (Pi Zero 2 W, Pi 3) | **smooth** (Pi 4 / 5) |
+|---|---|---|
+| Camera | 640×480, preview 15 fps | 1280×720, preview 30 fps |
+| Dashboard refresh | 4 s | 1.5 s |
+| System monitor / climate | every 10 s / 30 s | every 3 s / 10 s |
+| GPIO response | 0.5 s | 0.1 s |
+| Service limits | max 180 MB RAM, CPU quota 200 % (2 cores) | no CPU cap, Nice −5 |
+| System | journal capped at 50 MB, swappiness 150 with zram (10 with swap on the SD card), offers GPU memory 64 MB | offers keeping the CPU at full speed |
+
+Anything you set yourself in the dashboard or `config.yaml` beats the profile. Settings are saved as
+your changes only, so a profile switch still takes effect.
+
+## Configuration
+
+```
+ENV  RPICORE_<MODULE>_<KEY>=value
+  > ~/.config/rpicore/config.yaml          ← your settings
+  > config/profiles/<lite|smooth>.yaml
+  > config/default.yaml                    ← defaults, do not edit
+```
+
+```bash
+rpicore config media volume 70
+rpicore status
+rpicore call utility get_climate
+```
+
+## Update
+
+```bash
+cd ~/rpicore && git pull
+sudo systemctl restart rpicore
+```
+
+Run `bash install.sh` (mode 1) when `install.sh`, dependencies or the profile files changed. A restart
+interrupts music for a few seconds; Spotify needs *RPIcore* picked again in the app.
+
+## Logs and service
+
+```bash
+systemctl status rpicore
+journalctl -u rpicore -f
+tail -f ~/.local/share/rpicore/logs/rpicore.log
+sudo systemctl restart rpicore
+```
+
+## Backup
+
+What to keep:
+
+| Data | Path |
+|---|---|
+| RPIcore settings | `~/.config/rpicore/` |
+| Recordings, snapshots | `~/recordings`, `~/snapshots` |
+| Music | `~/Music` |
+| Shared files | `~/File_storage_PUBLIC`, `~/File_storage_PERSONAL` |
+| Pi-hole | `pihole-FTL --teleporter` export, or `/etc/pihole/` |
+| Tailscale identity | `/var/lib/tailscale/` (keeps the same device after a reinstall) |
+| cloudflared | `~/.cloudflared/` or `/etc/cloudflared/` |
+| Samba, sudo, boot | `/etc/samba/`, `/etc/sudoers.d/`, `/boot/firmware/config.txt` |
+| Soloist data (signed-in state) | `~/.local/share/rpicore/soloist/` |
+
+Backups contain passwords and keys (Wi-Fi, Tailscale, cloudflared) – keep them private.
+
+## Moving to a new SD card
+
+What worked when moving a Pi Zero 2 W to a faster card:
+
+1. Back up the data above from the running Pi (over SSH, or read the old card directly on a Linux
+   machine or in WSL via `usbipd-win` – Windows WSL cannot mount card readers without it).
+2. Flash Raspberry Pi OS Lite 64-bit with Raspberry Pi Imager: the same hostname and user as
+   before, Wi-Fi, SSH on.
+3. Before the first real boot, write onto the card: the home folder, the SSH host keys (so clients do
+   not warn), `authorized_keys`, `/etc/sudoers.d/010_pi-nopasswd`, the hostname, `config.txt`, the
+   Tailscale state and `/usr/local/bin` helpers. Disable cloud-init so it does not reset the hostname.
+4. Boot, then run `install.sh` with the lite profile and restore Pi-hole (teleporter), Samba
+   (`sudo smbpasswd -a <user>` – Samba passwords are not in `/etc/samba`), MPD and cloudflared.
+5. Load `i2c-dev` at boot, unblock Bluetooth (`rfkill unblock bluetooth`), and remove a serial
+   console that Imager may add to `cmdline.txt` when the UART is used for other things.
+6. Compare running services with the old system; keep the old card untouched as a backup.
+
+## Performance notes (Pi Zero 2 W)
+
+- **Swap**: Raspberry Pi OS swaps to compressed RAM (zram). Keep `vm.swappiness` high (150); a low
+  value made the kernel evict program code instead and re-read it from the SD card, which stalled
+  Spotify for 20 s on song changes. Remove large swap files on the SD card.
+- **GPU memory**: `dtoverlay=vc4-kms-v3d,cma-64` frees about 190 MB for programs.
+- **CPU quota**: the lite profile allows 200 % (two cores); 75 % throttled the service ~90 times a
+  minute and made audio stutter.
+- **Overclock**: 1.2 GHz with `over_voltage=2` is stable with active cooling (see
+  [hardware](hardware.md)).
+- **File handles**: a failing sensor must never leak handles – a past bug opened `/dev/i2c-3` on every
+  retry until the 1024-handle limit blocked the web server. Check with
+  `sudo ls /proc/$(systemctl show -p MainPID --value rpicore)/fd | wc -l` (normal: a few dozen).
+
+## Troubleshooting
+
+| Symptom | Check / fix |
+|---|---|
+| Dashboard does not load, music still plays | `systemctl status rpicore`; open file handles (above); `journalctl -u rpicore -n 50` |
+| "Server neodpovídá" in the dashboard | the Pi is down or the service restarting; wait 15 s, then check SSH |
+| Climate shows *čidlo neodpovídá* | wiring of the BME280 (power, GND); `sudo i2cdetect -y -r 3 0x76 0x77` |
+| No sound from the DAC | **Systém › USB / DAC**, or `reset_usb` – see [audio](audio-spotify.md) |
+| Sound too quiet after a restart | move the volume slider once; RPIcore re-applies the DAC level during the first minute |
+| Spotify device missing | **Média › Program pro Spotify Connect** – is the engine running? Soloist build expired? |
+| Spotify stutters | SD card speed, swap settings, CPU quota (see above) |
+| Camera has no picture | camera mode *Doma* means no picture by design; check the USB webcam with `ls /dev/video*` |
+| Pi-hole not used by devices | the router must hand out the Pi as DNS; devices pick it up when they reconnect; a fixed DNS on a PC bypasses it |
+| SSH warns that the host key changed | after a reinstall – restore the old host keys, or remove the old entry from `known_hosts` |

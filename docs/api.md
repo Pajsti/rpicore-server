@@ -1,0 +1,116 @@
+# HTTP API
+
+Everything the dashboard and the apps do goes through this API on port **8888**. Requests and
+responses are JSON; responses carry `"ok": true|false` and, on failure, `"error"`.
+
+## Authentication
+
+| Method | How |
+|---|---|
+| Session cookie | `POST /api/login` with `{"password": "…", "remember": true}` sets the `rpicore_sess` cookie (30 days with `remember`, otherwise for the browser session). `POST /api/logout` ends it. Failed logins are rate-limited. |
+| Access list (ACL) | In ACL mode, a device whose IP has an access entry is signed in by its address and gets that entry's permissions. Managed on the **Přístup** page / `/api/acl*`. |
+| Local CLI token | On the Pi, the service writes a token to `/run/rpicore/cli.json` (readable by root and the service group). Send it as the `X-RPIcore-CLI` header; it has every permission. The `rpicore` command uses this. |
+
+Without a valid session, API calls answer `401 {"ok": false, "error": "unauthorized"}`; a missing
+permission answers `403` with `"perm"` naming it.
+
+### Permissions
+
+`view_stream`, `console`, `modules`, `config`, `files`, `recording`, `snapshot`, `motion`, `cast`,
+`feeder`. The password session has all of them; ACL entries have a chosen subset.
+
+## Public endpoints (no sign-in)
+
+| Path | Returns |
+|---|---|
+| `GET /login` | sign-in page |
+| `GET /favicon.ico`, `/icon-192.png`, `/icon-512.png`, `/apple-touch-icon.png` | app icons (PNG) |
+| `GET /manifest.webmanifest`, `/sw.js` | installable-app manifest and service worker |
+
+## Status and events
+
+| Path | Description |
+|---|---|
+| `GET /api/status` | host info, system stats, module states, media now-playing, feeder and camera summary – what the overview polls |
+| `GET /api/events/stream` | Server-Sent Events: feeding, motion, module and media events. Resume with `Last-Event-ID` or `?since=`; filter with `?types=a,b` |
+| `GET /api/logs`, `GET /api/logs/stream` | recent log lines, live log stream (`console`) |
+
+## Calling module methods
+
+```http
+POST /api/call
+{"module": "fishfeeder", "method": "get_state", "args": [], "kwargs": {}}
+→ {"ok": true, "result": …}
+```
+
+The permission needed depends on the module: `fishfeeder` → `feeder`, `googlecast` → `cast`,
+`webui` → `config`, camera methods by method (`get_mode` → `view_stream`, `save_clip` → `recording`, …),
+everything else → `modules`. `GET /api/module/methods?module=<name>` lists a module's methods.
+
+Frequently used methods:
+
+| Module | Methods |
+|---|---|
+| `fishfeeder` | `get_state`, `feed_now`, `stop_feeding`, `get_history`, `get_log`, `set_schedule`, `set_params`, `test_relay` |
+| `camera` | `get_status_info`, `get_mode`, `set_mode`, `toggle_mode`, `take_snapshot`, `save_clip`, `clip_status`, `start_recording`, `stop_recording`, `camera_controls`, `apply_controls` |
+| `media` | `playback_status`, `current_song`, `current_sink`, `set_volume`, `play_radio`, `play_file`, `queue_list`, `queue_add`, `browse`, `update_library`, `spotify_state`, `spotify_engines`, `set_spotify_engine`, `soloist_install`, `set_soloist_key`, `bt_scan`, `bt_connect`, `set_cover`, `remove_cover` |
+| `utility` | `get_climate`, `get_climate_history`, `get_stats`, `get_history`, `get_throttle_advice`, `list_jobs`, `add_job` |
+| `storage` | `list_shares`, `add_share`, `list_smb_users`, `add_smb_user`, `scan_usb_drives`, `mount_drive` |
+| `network` | `pihole_status`, `pihole_enable`, `pihole_disable`, `pihole_gravity_update`, `generate_vpn_peer` |
+| `automation` | `list_rules`, `add_rule`, `toggle_rule`, `list_switches`, `gpio_read`, `gpio_write` |
+
+## Modules and server
+
+| Path | Body | Permission |
+|---|---|---|
+| `POST /api/module` | `{"module": "camera", "action": "start\|stop\|restart\|enable\|disable\|autostart_on\|autostart_off"}` | `modules` |
+| `GET/POST /api/config/<module>` | read / merge settings (`{"motion.sensitivity": 40}` style keys) | `config` |
+| `POST /api/server` | `{"action": "restart\|shutdown"}` – restart or stop RPIcore | `modules` |
+| `POST /api/password` | change the dashboard password | `config` |
+| `POST /api/portal/update` | rewrite the start page on port 80 | `config` |
+
+## System actions: `POST /api/system`
+
+Fixed commands only – no free shell. Permission: `console`.
+
+| `action` | Effect |
+|---|---|
+| `reboot`, `poweroff` | restart / power off the Pi |
+| `fan`, `fan_on`, `fan_off` | fan state, or switch it (`rpifan`) |
+| `mytail`, `mytail_set` | Tailscale state, or set Funnel / LAN access / Exit node (`mytail`) |
+| `usb` | USB DAC state via `reset_usb --check`: `state` is `ok`, `card_missing`, `no_device`, `feeding` or `error` |
+| `usb_reset` | `reset_usb --no-reboot`: reload the DAC driver; `fixed: true` when it worked. Never restarts the Pi |
+
+## Camera, files, media
+
+| Path | Description |
+|---|---|
+| `GET /rpicore/videostream` | live stream page; `/rpicore/videostream/mjpeg` the MJPEG stream (`view_stream`) |
+| `GET /rpicore/snapshot` | the latest snapshot (`view_stream`) |
+| `POST /api/camera/mode` | `{"mode": "home\|away\|toggle"}` (`motion`) |
+| `POST /api/camera/snapshot`, `/api/camera/record/start`, `/record/stop` | snapshot, manual recording |
+| `GET /api/files?folder=<folder>` | file list; `GET /api/files/download?path=…` (`&inline=1` to view), `POST /api/files/delete` (`files`) |
+| `GET /api/media/cover?file=<path>` | the cover of a library song (uploaded or embedded) |
+| `POST /api/wol`, `GET /api/wol/devices` | Wake-on-LAN (`modules`) |
+
+## Other
+
+| Path | Description |
+|---|---|
+| `POST /api/shell` | `{"cmd": "…"}` → `stdout`, `exit_code` (`console`) – the dashboard terminal |
+| `/api/acl`, `/api/acl/set`, `/api/acl/delete`, `/api/acl/label`, `/api/acl/meta` | access list management (`config`) |
+
+## Examples
+
+```bash
+# on the Pi, with the CLI token
+T=$(sudo python3 -c 'import json;print(json.load(open("/run/rpicore/cli.json"))["token"])')
+curl -s -H "X-RPIcore-CLI: $T" -H 'Content-Type: application/json' \
+     -d '{"module":"utility","method":"get_climate"}' http://127.0.0.1:8888/api/call
+
+# from another computer, with a session
+curl -s -c jar -H 'Content-Type: application/json' -d '{"password":"…"}' http://<pi-ip>:8888/api/login
+curl -s -b jar http://<pi-ip>:8888/api/status
+```
+
+Never put the password or the CLI token into scripts you share or commit.

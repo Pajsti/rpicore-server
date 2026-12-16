@@ -1,0 +1,239 @@
+# rpicore — default configuration
+# Override in ~/.config/rpicore/config.yaml
+# or via env vars: RPICORE_<SECTION>_<KEY>=value
+
+core:
+  log_level: info
+  data_dir: ~/.local/share/rpicore
+
+modules:
+
+  network:
+    auto_start: false
+    pihole:
+      enabled: false
+      web_password: ""        # Pi-hole v6: heslo/app-password pro statistiky
+      upstream_dns: [8.8.8.8, 1.1.1.1]
+      interface: eth0
+    vpn:
+      enabled: false
+      interface: wg0
+      port: 51820
+      subnet: "10.8.0.0/24"
+      server_ip: "10.8.0.1"
+      endpoint: ""            # veřejná IP / DDNS pro klientské configy
+      config_dir: /etc/wireguard
+      peers: []
+    hotspot:
+      enabled: false
+      interface: wlan0
+      ssid: rpicore-hotspot
+      password: changeme123
+      channel: 6
+      ip: "192.168.50.1"
+      dhcp_range: "192.168.50.10,192.168.50.100,12h"
+
+  automation:
+    auto_start: false
+    poll_interval: 0.5
+    gpio:
+      outputs: []
+      inputs: []
+    rules: []
+
+  utility:
+    auto_start: true
+    monitor_interval: 10
+    history_samples: 30
+    alert_cpu: 85
+    alert_ram: 90
+    alert_temp: 75
+    throttle:
+      enabled: true
+      cpu_threshold: 90
+      ram_threshold: 92
+      temp_threshold: 80
+      auto_stop: false      # true = actually stop, false = only warn
+      protected: [utility, webui, fishfeeder]
+      costs:
+        camera: 10
+        media: 7
+        smarthome: 5
+        storage: 4
+        dev: 3
+        network: 6
+        automation: 3
+        tunnel: 4
+    jobs: []
+
+  storage:
+    auto_start: false
+    default_mount_base: /mnt/rpicore
+    mounts: []
+    smb:
+      enabled: false
+      workgroup: RPICORE
+      server_string: rpicore NAS
+      config_path: /etc/samba/smb.conf
+      shares: []
+
+  camera:
+    auto_start: false
+    device: 0
+    resolution: [640, 480]   # Pi Zero 2W safe default — 720p causes thermal shutdown
+    fps: 15                  # 30fps on Pi Zero = 100% CPU → crash
+    prefer_mjpeg: true
+    stream_port: 8080
+    stream_host: "0.0.0.0"
+    stream_enabled: true
+    record: true             # nepřetržité nahrávání (po segmentech)
+    segment_minutes: 10
+    record_dir: ~/recordings
+    snapshot_dir: ~/snapshots
+    retention_days: 7        # starší nahrávky/snímky se mažou (0 = nikdy)
+    motion:
+      enabled: false
+      sensitivity: 25
+      cooldown: 5
+      record: false          # při pohybu uložit videoklip (viz clips)
+    clips:
+      pre_seconds: 15        # kolik sekund PŘED spouštěčem (drží se v RAM)
+      post_seconds: 15
+      max_seconds: 120
+      fps: 5
+    audio:
+      enabled: false         # mikrofon (webkamery) — poslech + zvuk v klipech
+      device: ""             # prázdné = první USB karta s mikrofonem
+      rate: 22050
+      bitrate: 48
+      gain: 70
+
+  media:
+    auto_start: false
+    volume: 80
+    mpd:
+      enabled: true
+      host: localhost
+      port: 6600
+      music_dir: ~/Music
+      playlist_dir: ~/Music/playlists
+      conf_path: /etc/mpd.conf
+    spotify:
+      enabled: false
+      name: rpicore
+      bitrate: 320
+      backend: alsa
+      binary: librespot
+    radio_stations:
+      - name: "BBC Radio 1"
+        url: "http://stream.live.vc.bbcmedia.co.uk/bbc_radio_one"
+      - name: "BBC Radio 4"
+        url: "http://stream.live.vc.bbcmedia.co.uk/bbc_radio_fourfm"
+      - name: "Jazz FM"
+        url: "http://media-ice.musicradio.com/JazzFMMP3"
+    usb_dac:
+      enabled: false
+      card: ""
+      device: 0
+      mixer: ""
+      buffer_time: 0
+      period_time: 0
+    bluetooth:
+      enabled: false
+      mac: ""
+      auto_connect: true
+      backend: pipewire
+      sink_name: ""
+      reconnect_interval: 30
+
+  dev:
+    auto_start: false
+    scripts_dir: ~/scripts
+    kv_store: {}
+    http:
+      enabled: true
+      host: "0.0.0.0"
+      port: 8000
+      root_dir: ~/www
+    webhook:
+      enabled: false
+      path: /webhook
+      secret: ""
+
+  smarthome:
+    auto_start: false
+    history_size: 100
+    rules: []
+    ha:
+      enabled: false
+      url: "http://homeassistant.local:8123"
+      token: ""
+      poll_interval: 30
+      entities: []
+    sensors:
+      enabled: false
+      poll_interval: 10
+      dht22:
+        enabled: false
+        pin: 4
+      bmp280:
+        enabled: false
+        i2c_address: "0x76"
+    mqtt:
+      enabled: false
+      host: localhost
+      port: 1883
+      prefix: rpicore
+      username: ""
+      password: ""
+
+  tunnel:
+    auto_start: false
+    backend: cloudflare
+    cloudflare:
+      tunnel_name: ""
+      tunnel_id: ""
+      domain: ""
+      credentials_file: ""
+      config_path: ~/.cloudflared/config.yml
+      routes:
+        - service: camera
+          path: /stream
+          port: 8080
+        - service: files
+          path: /files
+          port: 8000
+      extra_ingress: []
+      access:
+        enabled: false
+        team: ""
+        policy: one-time-pin
+    ngrok:
+      authtoken: ""
+      port: 8000
+      region: eu
+      subdomain: ""
+    bore:
+      server: bore.pub
+      port: 8000
+      secret: ""
+    auth:
+      enabled: true
+      users: []
+
+  fishfeeder:
+    auto_start: false
+    relay_pin: 17            # BCM GPIO (fyzický pin 11)
+    relay_active_high: true  # GPIO log. 1 = relé sepnuté
+    feed_times: ["07:01"]    # HH:MM, víc časů = víc krmení denně
+    schedule_enabled: true
+    cycles: 2
+    pulse_on_ms: 1000
+    gap_ms: 15000
+    pause_ms: 2000
+
+  webui:
+    auto_start: true
+    host: "0.0.0.0"
+    port: 8888
+    title: rpicore

@@ -1,0 +1,141 @@
+# Web dashboard guide
+
+The dashboard runs on port **8888**: `http://<pi-ip>:8888/rpicore`. The interface is in Czech; this
+guide quotes the Czech labels so you can find them on screen.
+
+## Signing in
+
+The first page asks for the dashboard password (default `rpicore`; change it under **Systém ›
+Zabezpečení** right after installing). **Zapamatovat zařízení (30 dní)** keeps you signed in on that
+browser for 30 days.
+
+Other people can get their own access with limited rights; see **Přístup** below.
+
+## Layout
+
+- **Menu** on the left, grouped into *Domácnost*, *Síť a služby*, *Nástroje*, *Správa* and *Server*.
+  A dot next to a module shows its state: green = running, grey = stopped.
+- **Top bar**: page name, a heartbeat dot with the Pi's time (green when the server answers),
+  the theme switch (system / light / dark) and sign-out.
+- **Bottom-left corner**: how long the Pi has been running (*Běží 3 h 12 min*).
+- **On a phone** the menu slides in from the left and the most used pages sit in a bottom bar.
+  Use "Add to home screen" (or *Instalovat aplikaci* in Chrome) to open the dashboard like an app.
+
+### Colours and states
+
+The colour scheme is *Grafit*: neutral grey with one blue accent. Colour always carries meaning:
+
+| Colour | Meaning |
+|---|---|
+| Green | running / in order (values, bars, module title of a running module) |
+| Amber | warning, e.g. high CPU temperature |
+| Red | an error, e.g. a module that failed to start |
+| Blue | actions and the selected item |
+
+On a module page the **module name** is green while the module runs, in the normal text colour when it
+is stopped or was never started, and red only when it failed.
+
+### Cards
+
+Cards in one row share a height. When one card has much more content than its neighbours (a long
+feeding plan, a long history), it is shortened to their height and shows **Zobrazit více**; **Zobrazit
+méně** folds it back. Lists that scroll on their own (the music library) and the console fill their
+card instead. On a narrow screen (one column) nothing is shortened.
+
+## Přehled (overview)
+
+1. **CPU, Teplota, RAM, Disk** – current load, clock speed, processor temperature, memory and SD card
+   use. Bars turn amber and red as values rise; a bar under the heading explains high load with a tip.
+2. **Klima** – the BME280 sensor: temperature, humidity (with comfort note) and pressure (also
+   converted to sea level). The **Hodnoty / Grafy** switch in the card header shows either the
+   current values or three charts (temperature, humidity, pressure) over **6 h** or **24 h**.
+   Hover over a chart to read all three values for that moment. The Pi keeps history only since its
+   last start, so charts fill up over the day.
+3. **Krmítko** – state, next and last feeding, **Nakrmit teď** (asks for confirmation).
+4. **Kamera** – the latest snapshot, or a note when the camera sends no picture (e.g. in *Doma* mode).
+5. **Média** – what is playing, with the cover. With Spotify Connect the cover comes from Spotify;
+   playback is then controlled in the Spotify app.
+
+## Domácnost
+
+### Krmítko (fish feeder)
+- **Status card**: state, next feeding, current day of the cycle, last feeding, duration, Pi time,
+  **Nakrmit teď**.
+- **Plán krmení**: automatic feeding on/off, and either *Každý den stejně* (same times every day) or
+  *Cyklus dnů* (each day of an N-day cycle has its own times; an empty day = no feeding).
+  **Dnešek nastavit jako den 1** restarts the cycle today. **Uložit plán** saves it.
+- **Krmící cyklus**: how many relay pulses per feeding, pulse length, gap between pulses and pause
+  after the cycle. The card computes how long one feeding takes.
+- **Hardware**: relay GPIO (default BCM 17 = physical pin 11), active-high, **Test relé (0,5 s)**.
+- **Historie krmení** and **Konzole** (the module's log).
+
+### Kamera
+- **Živý obraz**: live picture, *Pryč / Doma* mode (Doma = privacy, no picture), full screen, listen
+  (microphone), snapshot, save clip, start/stop recording.
+- **Detekce pohybu**: on/off, save a clip on motion, sensitivity, pause between alerts, seconds kept
+  before and after the motion.
+- **Zvuk**: camera microphone on/off and its sensitivity.
+- **Obraz** (full width): autofocus or manual focus, auto or manual exposure, brightness, contrast and
+  mains frequency (50 Hz in Europe – prevents flicker under LED/fluorescent light). Changes apply to
+  the camera immediately and again every time it starts. **Výchozí** resets them.
+- **Soubory**: recordings and snapshots, with download and delete.
+- **Nastavení kamery**: device, stream port, resolution, recording and preview frame rate, segment
+  length, auto-delete after N days, folders, continuous recording.
+
+### Média
+See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
+- **Player**: song, artist, cover (click it to set your own cover for a library song), progress,
+  controls, volume. *Hraje do:* shows where the sound really goes.
+- **Fronta** (queue), **Internetová rádia** (add your own stream URL), **Knihovna** (the MPD music
+  library with search; *Pokračovat knihovnou* keeps playing after the queue ends, *Náhodně* = shuffle).
+- **Nastavení přehrávání** (fold-out): output (USB DAC, Bluetooth speaker), Spotify Connect and its
+  engine, MPD, Google Cast receiver.
+
+### Chytrá domácnost, Automatizace, Google Cast
+- **Automatizace**: GPIO pins, IF → THEN rules (triggers such as `time:7:10` or
+  `event:fishfeeder.started`, actions such as `camera:clip:140`) and physical **pin switches** with
+  single / double / triple press and hold actions.
+- **Chytrá domácnost**: Home Assistant and MQTT.
+- **Google Cast**: find Cast devices and send a URL, the camera or radio to them.
+
+## Síť a služby
+
+- **Síť**: Pi-hole (status, pause, upstream DNS, gravity update) and WireGuard peers.
+- **Úložiště**: Samba on/off, shared folders, Samba users (**Přidat / změnit heslo**), USB disks and
+  manual mounting.
+- **Tunel**: Cloudflare Tunnel routes and a quick tunnel.
+
+## Nástroje
+
+- **Monitor** – processor, memory and temperature history.
+- **Vývoj** – script runner and processes.
+- **Logy** – live log with a filter.
+- **Terminál** – run commands on the Pi.
+
+## Správa
+
+### Systém
+- **Vzhled** – theme; how to install the dashboard as an app.
+- **Informace** – hostname, IP, uptime, Pi time, temperature, RAM; **Podrobnosti**.
+- **Ovládání** – restart or stop RPIcore, restart or power off the Pi (each asks first).
+- **Zabezpečení** – change the dashboard password; **Přegenerovat portál** rewrites the start page.
+- **Ventilátor (rpifan)** – switch the fan on or off by hand. Above 50 °C the fan returns to
+  automatic mode on its own.
+- **Tailscale (mytail)** – Funnel, LAN access and Exit node switches, with warnings before risky
+  changes.
+- **USB / DAC** – the state of the USB sound card, and **Opravit** when the card is missing. See
+  [Audio and Spotify › The DAC disappeared](audio-spotify.md#the-dac-disappeared).
+
+### Přístup
+Create access for other people or devices with a label and a set of rights: camera stream, console,
+modules, configuration, files, recording, snapshots, motion, Cast, feeder.
+
+## Start page (portal)
+
+`http://<pi-ip>/` shows three tiles: **RPIcore** (this dashboard), **Pi-hole** (admin over HTTPS) and
+**WLED** (the LED strip, when `webui.wled_url` is set). The links follow whatever address you used to
+open the page (LAN IP, hostname or Tailscale IP). Pi-hole's own certificate is issued for `pi.hole`, so
+the browser warns once about HTTPS – confirm it.
+
+The page is regenerated on start when it is an older RPIcore version, or on demand with **Systém ›
+Přegenerovat portál**. A page you wrote yourself is never overwritten.

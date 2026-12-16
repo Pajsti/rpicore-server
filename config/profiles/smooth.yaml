@@ -1,0 +1,27 @@
+# Profil "smooth" — Raspberry Pi 4 / 5 (2 GB RAM a víc).
+# Cíl: plynulost – víc snímků, vyšší rozlišení, rychlejší odezva UI a čidel.
+# Vrstva leží pod ~/.config/rpicore/config.yaml – co si nastavíš sám, má přednost.
+
+ui:
+  status_ms: 1500          # WebUI obnovuje stav každých 1,5 s
+  snapshot_ms: 3000        # náhled kamery na přehledu každé 3 s
+
+modules:
+  camera:
+    resolution: [1280, 720]
+    fps: 30
+    preview_fps: 30        # plynulý živý náhled
+    preview_scale: [1280, 720]
+    preview_transcode: false
+    clips:
+      fps: 30
+      pre_seconds: 20      # RAM ≈ 30 × 20 × 80 kB ≈ 48 MB
+  utility:
+    monitor_interval: 3    # grafy CPU/RAM se hýbou plynuleji
+    history_samples: 100
+    climate:
+      interval: 10
+    throttle:
+      cpu_threshold: 95
+  automation:
+    poll_interval: 0.1     # tlačítka na GPIO reagují do 0,1 s

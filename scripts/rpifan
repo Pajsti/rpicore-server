@@ -1,0 +1,29 @@
+#!/bin/bash
+# rpifan – switch the fan driven by the gpio-fan overlay by hand.
+#   rpifan on | off | status
+# The kernel switches the fan on its own by temperature (temp= in config.txt);
+# above that temperature it takes over again.
+
+STATE_FILE=""
+for d in /sys/class/thermal/cooling_device*; do
+  [[ "$(cat "$d/type" 2>/dev/null)" == "gpio-fan" ]] && { STATE_FILE="$d/cur_state"; break; }
+done
+STATE_FILE="${STATE_FILE:-/sys/class/thermal/cooling_device0/cur_state}"
+[[ -r "$STATE_FILE" ]] || { echo "rpifan: no fan found (add dtoverlay=gpio-fan,gpiopin=<pin>,temp=50000 to config.txt)"; exit 2; }
+
+case "$1" in
+  on)
+    echo 1 | sudo tee "$STATE_FILE" > /dev/null
+    echo "RPi Fan: ON"
+    ;;
+  off)
+    echo 0 | sudo tee "$STATE_FILE" > /dev/null
+    echo "RPi Fan: OFF"
+    ;;
+  status)
+    if [ "$(cat "$STATE_FILE")" -ge 1 ]; then echo "RPi Fan: ON"; else echo "RPi Fan: OFF"; fi
+    ;;
+  *)
+    echo "Usage: rpifan {on|off|status}"; exit 1
+    ;;
+esac

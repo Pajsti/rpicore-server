@@ -1,0 +1,483 @@
+"""
+Utility Module
+==============
+Features:
+  - System monitoring  (CPU %, CPU temp, RAM, disk, network)
+  - Smart throttle advisor — detects overheating / high RAM and recommends
+    (or auto-stops) the most expensive running modules
+  - Cron-style job scheduler
+  - Alert thresholds with EventBus notifications
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, asdict
+from typing import Any
+
+import psutil
+
+from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge
+
+DEFAULTS: dict[str, Any] = {
+    "monitor_interval": 10,   # seconds between samples
+    "history_samples":  30,   # how many samples to keep in memory
+    "alert_cpu":        85,   # % threshold → event
+    "alert_ram":        90,
+    "alert_temp":       75,   # °C
+    # Smart throttle — auto-stop modules when thresholds are exceeded
+    "throttle": {
+        "enabled":          True,
+        "cpu_threshold":    90,   # % — start suggesting/stopping
+        "ram_threshold":    92,   # %
+        "temp_threshold":   80,   # °C
+        "auto_stop":        False,  # False = only suggest, True = actually stop
+        # Modules that should NEVER be auto-stopped (e.g. core ones)
+        "protected":        ["utility", "webui", "fishfeeder"],
+        # Cost weights — higher = stopped first when resources are tight
+        # (auto-populated from runtime measurements if left empty)
+        "costs": {
+            "camera":    10,
+            "media":      7,
+            "smarthome":  5,
+            "storage":    4,
+            "dev":        3,
+            "network":    6,
+            "automation": 3,
+            "tunnel":     4,
+        },
+    },
+    "jobs": [],
+    # Čidlo klimatu BME280/BMP280 na I2C (teplota, tlak, vlhkost) – panel na přehledu
+    "climate": {
+        "enabled":    True,
+        "bus":        3,        # /dev/i2c-3 (dtoverlay i2c-gpio, SDA 23 / SCL 24)
+        "address":    "0x76",   # nebo 0x77
+        "interval":   30,       # s mezi měřeními
+        "altitude_m": 0,        # > 0 → navíc tlak přepočtený na hladinu moře
+    },
+}
+
+
+@dataclass
+class CronJob:
+    id: str
+    name: str
+    cron: str       # "HH:MM" | "*/N" (every N seconds) | "boot"
+    command: str
+    enabled: bool = True
+    last_run: float = 0.0
+    run_count: int = 0
+
+
+class UtilityModule(BaseModule):
+    INFO = ModuleInfo(
+        name="utility",
+        version="0.3.0",
+        description="System monitor + smart throttle advisor + cron scheduler",
+        requires_packages=["python3-psutil"],
+    )
+
+    def __init__(self, config: dict, event_bus) -> None:
+        super().__init__(deep_merge(DEFAULTS, config), event_bus)
+
+        self._stop = threading.Event()
+        self._jobs: dict[str, CronJob] = {}
+        self._history: list[dict] = []
+        self._latest: dict = {}
+
+        # throttle state: module_name → timestamp when it was last auto-stopped
+        self._throttled: dict[str, float] = {}
+
+        # klima: poslední měření + body po 5 min za 24 h (trend, min/max)
+        self._climate: dict | None = None
+        self._climate_err: str | None = None
+        self._climate_hist: list[tuple[float, float, float | None, float | None]] = []
+
+        for j in self._config.get("jobs", []):
+            jb = CronJob(**{k: v for k, v in j.items()
+                            if k in CronJob.__dataclass_fields__})
+            self._jobs[jb.id] = jb
+
+    # ── lifecycle ──────────────────────────────────────────────────────────────
+
+    def start(self) -> None:
+        self._stop.clear()
+        t = threading.Thread(target=self._loop, daemon=True, name="utility-monitor")
+        t.start()
+        threading.Thread(target=self._climate_loop, daemon=True, name="utility-climate").start()
+        for job in self._jobs.values():
+            if job.cron == "boot" and job.enabled:
+                self._run_job(job)
+        self.log.info("Utility module started")
+
+    def stop(self) -> None:
+        self._stop.set()
+        ev = getattr(self, "_climate_wake", None)
+        if ev:
+            ev.set()
+        self.log.info("Utility module stopped")
+
+    # ── main loop ──────────────────────────────────────────────────────────────
+
+    def _loop(self) -> None:
+        interval = self._config["monitor_interval"]
+        while not self._stop.is_set():
+            stats = self._collect_stats()
+            self._check_alerts(stats)
+            self._check_throttle(stats)
+            self._tick_jobs()
+            self._stop.wait(interval)
+
+    # ── klima (BME280) ─────────────────────────────────────────────────────────
+
+    def _climate_loop(self) -> None:
+        """Nastavení se čte při každém průchodu – změna z WebUI/appky platí do pár sekund bez restartu."""
+        from .bme280 import BME280
+        sensor, key, fails = None, None, 0
+        self._climate_wake = threading.Event()
+        while not self._stop.is_set():
+            cfg = self._config["climate"]
+            try:
+                want = (int(cfg.get("bus", 3)), int(str(cfg.get("address", "0x76")), 16))
+            except (TypeError, ValueError):
+                want = None
+            if not cfg.get("enabled") or want != key:
+                if sensor is not None:
+                    sensor.close(); sensor = None
+                key, fails = want, 0
+                self._climate, self._climate_err, self._climate_hist = None, None, []
+            if cfg.get("enabled"):
+                try:
+                    if want is None:
+                        raise ValueError("Neplatná sběrnice nebo adresa čidla")
+                    if sensor is None:
+                        sensor = BME280(*want)
+                        self.log.info("Čidlo klimatu %s na i2c-%s, 0x%02x", sensor.model, *want)
+                    self._climate_store(sensor.model, sensor.read())
+                    self._climate_err, fails = None, 0
+                except Exception as exc:
+                    fails += 1
+                    self._climate_err = str(exc) or exc.__class__.__name__
+                    if fails in (1, 10) or fails % 120 == 0:
+                        self.log.warning("Čidlo klimatu: %s", self._climate_err)
+                    if sensor is not None:
+                        sensor.close(); sensor = None
+            try:
+                interval = max(5, int(cfg.get("interval", 30)))
+            except (TypeError, ValueError):
+                interval = 30
+            self._climate_wake.wait(interval if fails < 3 else 120)
+            self._climate_wake.clear()
+        if sensor is not None:
+            sensor.close()
+
+    def climate_apply(self) -> dict:
+        """Po uložení nastavení hned změřit (nečekat na další interval)."""
+        ev = getattr(self, "_climate_wake", None)
+        if ev:
+            ev.set()
+        return self.get_climate()
+
+    def _climate_store(self, model: str, r: dict) -> None:
+        now = time.time()
+        t, h, p = r["temperature"], r["humidity"], r["pressure"]
+        alt = float(self._config["climate"].get("altitude_m") or 0)
+        d = {"model": model, "ts": now,
+             "temperature": round(t, 1),
+             "humidity": round(h, 1) if h is not None else None,
+             "pressure": round(p, 1) if p is not None else None}
+        if alt > 0 and p is not None:
+            d["pressure_sea"] = round(p * (1 - 0.0065 * alt / (t + 0.0065 * alt + 273.15)) ** -5.257, 1)
+        hist = self._climate_hist
+        if not hist or now - hist[-1][0] >= 300:
+            hist.append((now, t, h, p))
+            del hist[:-288]
+        ago = next((x for x in hist if now - x[0] <= 3900), None)   # bod zhruba před hodinou
+        if ago and now - ago[0] >= 1800:
+            d["trend"] = {"temperature": round(t - ago[1], 1),
+                          "humidity": round(h - ago[2], 1) if h is not None and ago[2] is not None else None,
+                          "pressure": round(p - ago[3], 1) if p is not None and ago[3] is not None else None}
+        ts = [x[1] for x in hist] + [t]
+        d["temp_min"], d["temp_max"] = round(min(ts), 1), round(max(ts), 1)
+        d["span_h"] = round((now - hist[0][0]) / 3600, 1) if hist else 0
+        self._climate = d
+
+    def get_climate(self) -> dict:
+        """Poslední měření čidla klimatu (None = zatím nic / vypnuto) + případná chyba."""
+        if not self._config["climate"].get("enabled"):
+            return {"enabled": False}
+        out = dict(self._climate or {})
+        out["enabled"] = True
+        if self._climate_err:
+            out["error"] = self._climate_err
+        if out.get("ts") and time.time() - out["ts"] > 600:
+            out["stale"] = True
+        return out
+
+    def get_climate_history(self) -> list[list]:
+        """Body po 5 min za posledních 24 h: [ts, teplota, vlhkost, tlak]."""
+        return [[round(a), round(b, 2), None if c is None else round(c, 1), None if d is None else round(d, 1)]
+                for a, b, c, d in self._climate_hist]
+
+    # ── stats collection ───────────────────────────────────────────────────────
+
+    def _collect_stats(self) -> dict:
+        temp = self._read_cpu_temp()
+        vm   = psutil.virtual_memory()
+        net  = psutil.net_io_counters()
+        disk = psutil.disk_usage("/")
+
+        stats = {
+            "cpu_percent":   psutil.cpu_percent(interval=None),
+            "cpu_freq_mhz":  getattr(psutil.cpu_freq(), "current", 0),
+            "cpu_temp":      temp,
+            "ram_percent":   vm.percent,
+            "ram_used_mb":   vm.used    // (1024 * 1024),
+            "ram_total_mb":  vm.total   // (1024 * 1024),
+            "ram_free_mb":   vm.available // (1024 * 1024),
+            "disk_percent":  disk.percent,
+            "disk_free_gb":  round(disk.free / 1e9, 2),
+            "net_sent_mb":   net.bytes_sent // (1024 * 1024),
+            "net_recv_mb":   net.bytes_recv // (1024 * 1024),
+            "timestamp":     time.time(),
+        }
+        self._latest = stats
+
+        # rolling history
+        self._history.append(stats)
+        limit = self._config.get("history_samples", 30)
+        if len(self._history) > limit:
+            self._history = self._history[-limit:]
+
+        self._bus.emit("system.stats", stats)
+        return stats
+
+    def _read_cpu_temp(self) -> float:
+        # Method 1: psutil sensors
+        try:
+            temps = psutil.sensors_temperatures()
+            for key in ("cpu_thermal", "coretemp", "soc_thermal"):
+                if key in temps and temps[key]:
+                    return round(temps[key][0].current, 1)
+            # fallback: first available
+            for entries in temps.values():
+                if entries:
+                    return round(entries[0].current, 1)
+        except Exception:
+            pass
+        # Method 2: Pi thermal zone file
+        try:
+            raw = open("/sys/class/thermal/thermal_zone0/temp").read().strip()
+            return round(int(raw) / 1000, 1)
+        except Exception:
+            pass
+        return 0.0
+
+    def get_stats(self) -> dict:
+        return dict(self._latest)
+
+    def get_history(self, samples: int = 10) -> list[dict]:
+        return self._history[-samples:]
+
+    def avg_stats(self, samples: int = 5) -> dict:
+        window = self._history[-samples:]
+        if not window:
+            return {}
+        keys = ["cpu_percent", "cpu_temp", "ram_percent"]
+        return {k: round(sum(s.get(k, 0) for s in window) / len(window), 1)
+                for k in keys}
+
+    # ── alert checking ─────────────────────────────────────────────────────────
+
+    def _check_alerts(self, s: dict) -> None:
+        pairs = [
+            ("cpu_percent", self._config["alert_cpu"],  "system.alert.cpu"),
+            ("ram_percent", self._config["alert_ram"],  "system.alert.ram"),
+            ("cpu_temp",    self._config["alert_temp"], "system.alert.temp"),
+        ]
+        for key, threshold, event in pairs:
+            val = s.get(key, 0)
+            if val > threshold:
+                self._bus.emit(event, {"value": val, "threshold": threshold})
+                self.log.warning("ALERT %s: %.1f > %s", key, val, threshold)
+
+    # ── smart throttle ─────────────────────────────────────────────────────────
+
+    def _check_throttle(self, s: dict) -> None:
+        tc = self._config["throttle"]
+        if not tc.get("enabled"):
+            return
+
+        overheating = s.get("cpu_temp",    0) >= tc["temp_threshold"]
+        high_cpu    = s.get("cpu_percent", 0) >= tc["cpu_threshold"]
+        high_ram    = s.get("ram_percent", 0) >= tc["ram_threshold"]
+
+        if not (overheating or high_cpu or high_ram):
+            return
+
+        reasons = []
+        if overheating: reasons.append(f"temp {s['cpu_temp']}°C")
+        if high_cpu:    reasons.append(f"CPU {s['cpu_percent']}%")
+        if high_ram:    reasons.append(f"RAM {s['ram_percent']}%")
+
+        candidates = self._throttle_candidates()
+        if not candidates:
+            return
+
+        self._bus.emit("system.throttle_needed", {
+            "reasons":    reasons,
+            "candidates": [c["module"] for c in candidates],
+        })
+        self.log.warning("Throttle needed (%s) — candidates: %s",
+                         ", ".join(reasons),
+                         ", ".join(c["module"] for c in candidates))
+
+        if tc.get("auto_stop") and candidates:
+            top = candidates[0]["module"]
+            self.log.warning("AUTO-STOPPING '%s' to relieve resources", top)
+            self._throttled[top] = time.time()
+            # ask manager to stop via event (manager listens on _core.stop_module)
+            self._bus.emit("_core.stop_module", {"module": top, "reason": "throttle"})
+
+    def _throttle_candidates(self) -> list[dict]:
+        """
+        Return running modules sorted by cost (highest first),
+        excluding protected ones and recently throttled ones.
+        """
+        tc = self._config["throttle"]
+        # webui (our only remote control) and fishfeeder (mid-cycle relay) are never auto-stopped
+        protected = set(tc.get("protected", [])) | {"utility", "webui", "fishfeeder"}
+        costs     = tc.get("costs", {})
+        cooldown  = 120  # don't re-throttle same module within 2 min
+
+        # ask manager for loaded modules via event bus (synchronous trick)
+        loaded: list[str] = []
+        def _collect(data):
+            loaded.extend(data.get("modules", []))
+        self._bus.once("_core.loaded_modules_response", _collect)
+        self._bus.emit("_core.get_loaded_modules", {})
+        time.sleep(0.05)  # give synchronous handlers a moment
+
+        candidates = []
+        for name in loaded:
+            if name in protected:
+                continue
+            last_throttled = self._throttled.get(name, 0)
+            if time.time() - last_throttled < cooldown:
+                continue
+            candidates.append({
+                "module": name,
+                "cost":   costs.get(name, 5),
+            })
+
+        return sorted(candidates, key=lambda x: x["cost"], reverse=True)
+
+    def get_throttle_advice(self) -> dict:
+        """
+        Return current resource situation + recommended modules to stop.
+        Use this in CLI / web UI.
+        """
+        s = self._latest
+        if not s:
+            return {"status": "no data yet"}
+
+        tc = self._config["throttle"]
+        issues = []
+        if s.get("cpu_temp",    0) > tc["temp_threshold"]: issues.append("overheating")
+        if s.get("cpu_percent", 0) > tc["cpu_threshold"]:  issues.append("high CPU")
+        if s.get("ram_percent", 0) > tc["ram_threshold"]:  issues.append("high RAM")
+
+        candidates = self._throttle_candidates() if issues else []
+        return {
+            "status":     "ok" if not issues else "stressed",
+            "issues":     issues,
+            "cpu_temp":   s.get("cpu_temp",    0),
+            "cpu_percent":s.get("cpu_percent", 0),
+            "ram_percent":s.get("ram_percent", 0),
+            "candidates": candidates,
+            "auto_stop":  tc.get("auto_stop", False),
+        }
+
+    # ── cron jobs ──────────────────────────────────────────────────────────────
+
+    def _tick_jobs(self) -> None:
+        now          = time.time()
+        current_time = time.strftime("%H:%M")
+        for job in list(self._jobs.values()):
+            if not job.enabled:
+                continue
+            if job.cron == "boot":
+                continue
+            elif job.cron.startswith("*/"):
+                secs = float(job.cron[2:])
+                if now - job.last_run >= secs:
+                    self._run_job(job)
+            elif re.match(r"^\d{2}:\d{2}$", job.cron):
+                if current_time == job.cron and now - job.last_run > 59:
+                    self._run_job(job)
+
+    def _run_job(self, job: CronJob) -> None:
+        import subprocess as sp
+        self.log.info("Cron '%s': %s", job.name, job.command)
+        job.last_run  = time.time()
+        job.run_count += 1
+        threading.Thread(
+            target=sp.run, args=(job.command,),
+            kwargs={"shell": True}, daemon=True
+        ).start()
+        self._bus.emit("cron.job_run", {"job": job.name})
+
+    def add_job(self, name: str, cron: str, command: str) -> dict:
+        import uuid
+        cron = cron.strip()
+        if not (cron == "boot" or re.match(r"^\*/\d+(\.\d+)?$", cron)
+                or re.match(r"^\d{2}:\d{2}$", cron)):
+            raise ValueError("Plán musí být HH:MM, */N (sekundy) nebo boot")
+        if not name or not command:
+            raise ValueError("Vyplň název i příkaz")
+        job = CronJob(id=str(uuid.uuid4())[:8], name=name,
+                      cron=cron, command=command)
+        self._jobs[job.id] = job
+        self._persist_jobs()
+        return asdict(job)
+
+    def remove_job(self, job_id: str) -> None:
+        del self._jobs[job_id]
+        self._persist_jobs()
+
+    def toggle_job(self, job_id: str, enabled: bool) -> None:
+        self._jobs[job_id].enabled = bool(enabled)
+        self._persist_jobs()
+
+    def _persist_jobs(self) -> None:
+        self._config["jobs"] = [
+            {k: v for k, v in asdict(j).items() if k not in ("last_run", "run_count")}
+            for j in self._jobs.values()
+        ]
+        self._persist("jobs")
+
+    def list_jobs(self) -> list[dict]:
+        return [asdict(j) for j in self._jobs.values()]
+
+    # ── status ─────────────────────────────────────────────────────────────────
+
+    def get_status_info(self) -> dict:
+        base = super().get_status_info()
+        base["stats"]  = self._latest
+        base["jobs"]   = len(self._jobs)
+        base["advice"] = self.get_throttle_advice()
+        return base
+
+    def get_commands(self) -> dict[str, str]:
+        return {
+            "stats":                      "Show current system stats",
+            "advice":                     "Show throttle recommendations",
+            "throttle auto on/off":       "Enable/disable auto module stopping",
+            "cron add <n> <cron> <cmd>":  "Add cron job",
+            "cron list":                  "List cron jobs",
+            "cron remove <id>":           "Remove cron job",
+        }

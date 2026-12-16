@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# reset_usb — vrátí USB zvukovku (DAC) / webkameru, když se po zapojení neukáže.
+#
+#   reset_usb           zjistí, co se stalo, a provede, co pomůže (restart RPi jen po potvrzení)
+#   reset_usb --check   jen vypíše stav, nic nemění
+#   reset_usb --yes     restart RPi bez ptaní (když je potřeba)
+#   reset_usb --no-reboot  opraví, co jde bez restartu; restart RPi nikdy (appka, hodinky)
+#
+# Dva případy:
+#  1) Zařízení JE v lsusb, ale chybí zvuková karta (např. kolize čísla karty po zapojení
+#     za běhu) → znovu načíst ovladač snd_usb_audio. Bez restartu.
+#  2) Zařízení NENÍ v lsusb (dmesg: "disabled by hub (EMI?)", "error -71") → jádro port vzdalo.
+#     Na Pi Zero 2 W (dwc_otg) ho bez restartu oživit nejde: vyzkoušeno 13. 12. 2026 –
+#     port/disable, usbreset, rebind hubu i rebind dwc_otg selžou nebo USB úplně shodí
+#     (dwc_otg rebind = Oops v jádře). Proto jen: přepojit konektor, nebo restart RPi.
+set -u
+
+RED=$'\033[0;31m'; GRN=$'\033[0;32m'; YEL=$'\033[0;33m'; N=$'\033[0m'
+MODE="${1:-}"
+
+if [[ $EUID -ne 0 && "$MODE" != "--check" ]]; then exec sudo "$0" "$@"; fi
+
+usb_devices() { lsusb | grep -v " 1d6b:" ; }                 # bez kořenového hubu
+usb_audio_present() { lsusb | grep -qiE "0d8c:|audio"; }     # C-Media DAC
+sound_card_present() { grep -q "USB-Audio" /proc/asound/cards; }
+
+show() {
+    echo "USB zařízení:"
+    usb_devices | sed 's/^/  /' | grep . || echo "  (žádné)"
+    echo "Zvukové karty:"
+    grep -E '^ *[0-9]+ \[' /proc/asound/cards | sed 's/^/  /'
+}
+
+restart_media() {
+    # Modul Média si kartu vybírá při startu → po návratu DACu restart (jen když nic nehraje).
+    systemctl is-active -q rpicore || return 0
+    local state
+    state=$(printf 'status\nclose\n' | timeout 3 nc -q1 127.0.0.1 6600 2>/dev/null | sed -n 's/^state: //p')
+    [[ "$state" == "play" ]] && return 0
+    echo "Restartuji modul Média…"
+    rpicore restart media >/dev/null 2>&1 || true
+}
+
+feeding_now() {
+    rpicore call fishfeeder get_status_info 2>/dev/null | grep -qE "^ *feeding +ano"
+}
+
+show
+echo
+
+# ── 1) zařízení je, karta chybí → znovu načíst ovladač
+if usb_audio_present && ! sound_card_present; then
+    echo "${YEL}DAC je na USB, ale zvuková karta chybí.${N}"
+    [[ "$MODE" == "--check" ]] && { echo "Oprava: sudo reset_usb"; exit 1; }
+    echo "Znovu načítám ovladač snd_usb_audio…"
+    modprobe -r snd_usb_audio 2>&1 | sed 's/^/  /'
+    sleep 1
+    modprobe snd_usb_audio
+    sleep 3
+    if sound_card_present; then
+        restart_media
+        echo; show; echo; echo "${GRN}Hotovo – DAC je zpátky.${N}"
+        exit 0
+    fi
+    echo "${RED}Karta se neobjevila.${N}"
+fi
+
+# ── vše v pořádku
+if sound_card_present; then
+    echo "${GRN}DAC je připojený a funguje.${N}"
+    exit 0
+fi
+
+# ── 2) zařízení není ani na USB → port je mrtvý, pomůže přepojení nebo restart
+echo "${RED}Na USB není žádný DAC.${N}"
+dmesg | grep -E "usb 1-1|usb1-port1" | tail -n 3 | sed 's/^/  /'
+echo
+echo "Zkus nejdřív: vytáhnout konektor a zasunout ho jedním pevným pohybem, pak znovu reset_usb."
+echo "Když to nepomůže, port oživí jen restart RPi (asi 1 min)."
+[[ "$MODE" == "--check" || "$MODE" == "--no-reboot" ]] && exit 2
+
+if feeding_now; then
+    echo "${RED}Právě běží krmení – restart teď nedělám. Zkus to za chvíli.${N}"
+    exit 3
+fi
+
+if [[ "$MODE" != "--yes" ]]; then
+    read -r -p "Restartovat RPi teď? [a/N] " ans
+    [[ "$ans" =~ ^[aAyY] ]] || { echo "Nic jsem neudělal."; exit 2; }
+fi
+echo "${YEL}Restartuji RPi…${N}"
+systemctl reboot
