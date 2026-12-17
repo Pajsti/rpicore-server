@@ -3,8 +3,9 @@
 > All-in-one CLI + web home server for Raspberry Pi – fish feeder, camera, music, Spotify Connect,
 > Pi-hole portal, VPN, GPIO automation. One code base, two performance profiles.
 >
-> The dashboard and installer are in **Czech**; the [documentation](docs/README.md) is in English and
-> explains every screen. Phone and watch apps: [rpicore-app](https://github.com/Pajsti/rpicore-app).
+> The dashboard, login and start page are available in **Czech and English**: switch with the CZ/EN button
+> (the default follows your browser's language). The installer is in Czech; the
+> [documentation](docs/README.md) is in English and explains every screen. Phone and watch apps: [rpicore-app](https://github.com/Pajsti/rpicore-app).
 
 ---
 
