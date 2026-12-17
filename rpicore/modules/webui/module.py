@@ -391,6 +391,43 @@ _PORTAL_ICON_LINKS = (
 )
 
 
+# ── Language (cs / en) ────────────────────────────────────────────────────────
+_I18N_DIR = Path(__file__).parent / "i18n"
+_i18n_cache: dict = {}
+
+
+def _i18n_scripts(page_html: "str | None" = None) -> str:
+    """<script> tags with the cs→en dictionary and the translator (i18n/i18n.js).
+    For small pages pass their HTML: only the phrases that occur in it are sent."""
+    if "js" not in _i18n_cache:
+        try:
+            _i18n_cache["js"] = (_I18N_DIR / "i18n.js").read_text(encoding="utf-8")
+            _i18n_cache["d"] = json.loads((_I18N_DIR / "en.json").read_text(encoding="utf-8"))
+        except Exception:
+            _i18n_cache["js"], _i18n_cache["d"] = "", {}
+    js, d = _i18n_cache["js"], _i18n_cache["d"]
+    if not js:
+        return ""
+    if page_html is not None:
+        low = page_html.lower()
+        d = {k: v for k, v in d.items() if k.lower() in low}
+    data = json.dumps(d, ensure_ascii=False).replace("</", "<\\/")
+    return f"<script>window.I18N_EN={data};</script><script>{js}</script>"
+
+
+def _i18n_file(page_html: str) -> str:
+    """The same as _i18n_scripts, as one .js file for pages that only allow external scripts."""
+    tags = _i18n_scripts(page_html)
+    return re.sub(r"</?script>", "\n", tags).strip() + "\n" if tags else ""
+
+
+_LANG_BTN_CSS = (".lang-sw{position:fixed;top:12px;right:12px;font:700 12px system-ui,sans-serif;"
+                 "padding:6px 10px;border-radius:8px;border:1px solid rgba(127,127,127,.4);"
+                 "background:transparent;color:inherit;cursor:pointer;opacity:.8}.lang-sw:hover{opacity:1}")
+# the label (CZ/EN) and the click handler come from i18n.js – the portal page allows no inline script
+_LANG_BTN = '<button class="lang-sw" type="button" translate="no" title="Čeština / English"></button>'
+
+
 # ── Login page HTML ───────────────────────────────────────────────────────────
 _LOGIN_HTML = """<!DOCTYPE html>
 <html lang="cs">
@@ -400,6 +437,7 @@ _LOGIN_HTML = """<!DOCTYPE html>
 <meta name="theme-color" content="#16181b">
 <title>RPIcore — přihlášení</title>
 <!--ICON_LINKS-->
+<!--I18N-->
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{--bg:#16181b;--card:#1f2226;--line:#2d3137;--accent:#2f8cff;--ring:rgba(47,140,255,.28);--text:#e4e6e9;--muted:#969ca4;--red:#e5675d;--bw:1px}
@@ -421,9 +459,10 @@ input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(-
 .btn{width:100%;background:var(--accent);color:#fff;border:none;padding:14px;border-radius:10px;font-size:16px;font-weight:600;cursor:pointer}
 .btn:disabled{opacity:.6}
 .err{color:var(--red);font-size:14px;margin-top:14px;text-align:center;min-height:20px}
-</style>
+<!--LANG_CSS--></style>
 </head>
 <body>
+<!--LANG_BTN-->
 <div class="wrap">
   <div class="logo"><img class="logo-icon" src="/icon-192.png" alt=""><div class="logo-text">RPIcore</div></div>
   <form class="card" id="f">
@@ -460,13 +499,14 @@ document.getElementById('f').addEventListener('submit',async e=>{
 </html>"""
 
 _PORTAL_HTML_TEMPLATE = """<!DOCTYPE html>
-<!-- rpicore-portal v4 -->
+<!-- rpicore-portal v6 -->
 <html lang="cs">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RPIcore · {hostname}</title>
 {icon_links}
+<!--I18N-->
 <style>
 *{{box-sizing:border-box;margin:0;padding:0}}
 :root{{--bg:#16181b;--card:#1f2226;--line:#2d3137;--accent:#2f8cff;--text:#e4e6e9;--muted:#969ca4;--bw:1px}}
@@ -487,9 +527,10 @@ body{{background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;mi
 .card.rc .card-icon img{{border-radius:14px}}
 .card h2{{font-size:16px;margin-bottom:4px}}
 .card p{{font-size:13px;color:var(--muted)}}
-</style>
+<!--LANG_CSS--></style>
 </head>
 <body>
+<!--LANG_BTN-->
 <div class="wrap">
   <div class="logo">
     <img src="/admin/img/rpicore/icon-192.png" alt="">
@@ -630,6 +671,8 @@ class _H(BaseHTTPRequestHandler):
         # ── Always public ──────────────────────────────────────────────────────
         if p == "/login":
             html = _LOGIN_HTML.replace("<!--ICON_LINKS-->", _ICON_LINKS)
+            html = (html.replace("<!--LANG_CSS-->", _LANG_BTN_CSS).replace("<!--LANG_BTN-->", _LANG_BTN)
+                        .replace("<!--I18N-->", _i18n_scripts(html)))
             return self._send(200, "text/html; charset=utf-8", html.encode())
         if p in _ICON_FILES:
             data = _icon_bytes(p)
@@ -1261,8 +1304,9 @@ class WebuiModule(BaseModule):
         html_path = Path(__file__).parent / "dashboard.html"
         try:
             html = html_path.read_text(encoding="utf-8")
-            return html.replace("<!-- INITIAL_PAGE -->",
-                                f'<script>window.__INITIAL_PAGE__="{initial_page}";</script>')
+            return (html.replace("<!-- INITIAL_PAGE -->",
+                                 f'<script>window.__INITIAL_PAGE__="{initial_page}";</script>')
+                        .replace("<!-- I18N -->", _i18n_scripts()))
         except Exception as e:
             return f"<html><body><h1>Dashboard load error: {e}</h1></body></html>"
 
@@ -1869,6 +1913,9 @@ class WebuiModule(BaseModule):
                                               wled_url=_html.escape(wled or "#", quote=True))
         if not wled:
             html = re.sub(r'\s*<a class="card wl".*?</a>', "", html, flags=re.S)
+        i18n_js = _i18n_file(html)
+        html = (html.replace("<!--LANG_CSS-->", _LANG_BTN_CSS).replace("<!--LANG_BTN-->", _LANG_BTN)
+                    .replace("<!--I18N-->", '<script src="/rpicore-i18n.js"></script>' if i18n_js else ""))
         dest   = Path("/var/www/html/index.html")
         try:
             if not dest.parent.exists():
@@ -1876,9 +1923,10 @@ class WebuiModule(BaseModule):
             # icons + link script are refreshed on every start, the page only on request
             self._write_portal_icons(dest.parent)
             (dest.parent / "rpicore-portal.js").write_text(_PORTAL_JS.format(port=p))
+            (dest.parent / "rpicore-i18n.js").write_text(i18n_js, encoding="utf-8")
             self._pihole_serve_all()
-            # starší vygenerovanou stránku (bez „v4“) při startu nahradit novou verzí
-            if not overwrite and dest.exists() and "rpicore-portal v4" in dest.read_text(errors="replace"):
+            # starší vygenerovanou stránku (bez „v6“) při startu nahradit novou verzí
+            if not overwrite and dest.exists() and "rpicore-portal v6" in dest.read_text(errors="replace"):
                 return str(dest)
             if not overwrite and dest.exists() and "rpicore-portal" not in dest.read_text(errors="replace"):
                 return str(dest)          # cizí stránka – nepřepisovat
