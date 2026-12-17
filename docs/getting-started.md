@@ -3,8 +3,9 @@
 This guide assumes nothing except a Raspberry Pi and a computer. It takes about 30–60 minutes,
 most of it waiting for downloads.
 
-> **Language:** the dashboard and the installer speak Czech. This guide quotes the Czech labels and
-> explains them, so you can follow along without knowing Czech.
+> **Language:** the dashboard is available in Czech and English (CZ/EN button at the top right; the
+> default follows your browser's language). The installer speaks Czech. This guide quotes the Czech
+> labels and explains them, so you can follow along without knowing Czech.
 
 ## 1. What you need
 

@@ -1,7 +1,9 @@
 # Web dashboard guide
 
-The dashboard runs on port **8888**: `http://<pi-ip>:8888/rpicore`. The interface is in Czech; this
-guide quotes the Czech labels so you can find them on screen.
+The dashboard runs on port **8888**: `http://<pi-ip>:8888/rpicore`. The interface is
+available in Czech and English: the CZ/EN button at the top right switches it, and the default follows
+your browser's language. The choice is remembered in each browser, separately for the dashboard and
+the start page. This guide quotes the Czech labels; switch to CZ to see them exactly as written here.
 
 ## Signing in
 
