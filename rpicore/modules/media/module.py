@@ -1368,7 +1368,7 @@ class MediaModule(BaseModule):
         return {**self.spotify_engines(), "restarted": restarted}
 
     def _soloist_dirs(self) -> tuple[Path, Path]:
-        base = self._SPOTIFY_STATE.parent
+        base = self._DATA_DIR
         return base / "soloist", base / "soloist-cache"
 
     def _soloist_store_key(self, key: str) -> bool:
@@ -1546,7 +1546,10 @@ class MediaModule(BaseModule):
         args += mix_args
         return (args, env), name, backend
 
-    _SPOTIFY_STATE = Path.home() / ".local/share/rpicore/spotify-state.json"
+    _DATA_DIR = Path.home() / ".local/share/rpicore"
+    # now-playing state changes with every Spotify event and is reset on every start:
+    # keep it in RAM (/run is tmpfs) instead of wearing the SD card
+    _SPOTIFY_STATE = Path("/run/rpicore/spotify-state.json")
 
     def _soloist_args(self, name: str):
         """((args, env), name, backend) for Spotify Soloist, or None."""
@@ -1621,10 +1624,11 @@ class MediaModule(BaseModule):
     def _spotify_hook(self) -> str | None:
         """Write the librespot --onevent script (records now-playing info)."""
         try:
-            hook = self._SPOTIFY_STATE.with_name("spotify-event.py")
+            hook = self._DATA_DIR / "spotify-event.py"              # /run is noexec
             hook.parent.mkdir(parents=True, exist_ok=True)
             hook.write_text('#!/usr/bin/env python3\n# Written by rpicore: librespot --onevent hook. Stores what Spotify Connect is\n# playing so the rpicore dashboard can show it.\nimport json, os, time\nP = __STATE__\ne, now = os.environ, time.time()\nev = e.get("PLAYER_EVENT", "")\ntry:\n    with open(P) as f:\n        st = json.load(f)\nexcept Exception:\n    st = {}\nif ev == "track_changed":\n    st.update(track_id=e.get("TRACK_ID", ""), name=e.get("NAME", ""),\n              artists=[a for a in e.get("ARTISTS", "").split("\\n") if a],\n              album=e.get("ALBUM", ""), duration_ms=int(e.get("DURATION_MS") or 0),\n              cover=(e.get("COVERS", "").split("\\n") or [""])[0])\nelif ev in ("playing", "paused", "seeked", "position_correction"):\n    if ev in ("playing", "paused"):\n        st["state"] = "play" if ev == "playing" else "pause"\n    st["position_ms"] = int(e.get("POSITION_MS") or 0)\n    st["ts"] = now\nelif ev in ("stopped", "unavailable"):\n    st["state"] = "stop"\nelif ev == "session_disconnected":\n    st.update(state="stop", connected=False, client="")\nelif ev == "session_connected":\n    st.update(connected=True, user=e.get("USER_NAME", ""))\nelif ev == "session_client_changed":\n    st["client"] = e.get("CLIENT_NAME", "")\nst["event"], st["event_ts"] = ev, now\ntmp = P + ".tmp"\nwith open(tmp, "w") as f:\n    json.dump(st, f)\nos.replace(tmp, P)\n'.replace("__STATE__", repr(str(self._SPOTIFY_STATE))))
             hook.chmod(0o755)
+            self._SPOTIFY_STATE.parent.mkdir(parents=True, exist_ok=True)
             self._SPOTIFY_STATE.unlink(missing_ok=True)     # fresh librespot = nothing playing
             return str(hook)
         except Exception as exc:

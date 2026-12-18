@@ -182,7 +182,7 @@ class IPACLManager:
     Storage: ~/.config/rpicore/ip_acl.json
     """
 
-    SAVE_INTERVAL = 60   # seconds — hit counters are flushed lazily to spare the SD card
+    SAVE_INTERVAL = 600  # seconds — hit counters (last_seen/count) are flushed lazily to spare the SD card
 
     def __init__(self):
         self._path = Path.home() / ".config/rpicore/ip_acl.json"
