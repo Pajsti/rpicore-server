@@ -587,11 +587,16 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeSheet();navClo
 
 // ── API ───────────────────────────────────────────────────────────────────────
 let _online=true;
+// the device's clock may be off: keep the Pi's time (HTTP Date header) as "now"
+let SKEW=0;
+function srvNow(){return Date.now()/1000+SKEW;}
 const API={
   async req(url,opt){
     try{
-      const r=await fetch(url,{credentials:'same-origin',...opt});
+      const t0=Date.now(),r=await fetch(url,{credentials:'same-origin',...opt});
       setOnline(true);
+      const dh=Date.parse(r.headers.get('date')||'');
+      if(dh){const d=(dh+500)/1000-(t0+Date.now())/2000;SKEW=Math.abs(d)>3?d:0;}
       if(r.status===401){location.href='/login?next='+encodeURIComponent(location.pathname);return {ok:false,error:'Nepřihlášen'};}
       const ct=r.headers.get('content-type')||'';
       if(!ct.includes('json'))return {ok:r.ok,error:r.ok?'':'HTTP '+r.status};
@@ -847,7 +852,7 @@ function climateWidget(){
   const num=(v,d)=>v==null?'—':(+v).toLocaleString(RPI_LOC,{minimumFractionDigits:d,maximumFractionDigits:d});
   const tr=(v,unit,eps)=>{if(v==null||Math.abs(v)<eps)return '';const up=v>0;
     return `<span class="clim-t" style="color:${up?'var(--orange,#f59e0b)':'var(--accent2,#22d3a5)'}" title="za poslední hodinu">${up?'↑':'↓'} ${num(Math.abs(v),unit==='hPa'?1:1)}</span>`;};
-  const t=c.trend||{},h=c.humidity,age=c.ts?Math.max(0,Math.round(Date.now()/1000-c.ts)):null;
+  const t=c.trend||{},h=c.humidity,age=c.ts?Math.max(0,Math.round(srvNow()-c.ts)):null;
   const hum=h==null?'':h<30?'sucho':h<=60?'příjemně':h<=70?'vlhčeji':'vlhko';
   const p=c.pressure,pt=t.pressure;
   const pTxt=pt==null?'':pt<=-1.5?'klesá – možná změna počasí':pt>=1.5?'stoupá':'stálý';
@@ -889,7 +894,7 @@ function niceStep(span){const raw=span/3,p=10**Math.floor(Math.log10(raw)),m=raw
 function drawClimGraphs(){
   const box=$('#clg');if(!box)return;
   const W=Math.max(280,box.clientWidth||600),H=124,L=46,R=10,T=10,B=24,pw=W-L-R,ph=H-T-B;
-  const t1=Date.now()/1000,t0=t1-CLH.range*3600;
+  const t1=srvNow(),t0=t1-CLH.range*3600;
   const pts=CLH.data.filter(p=>p[0]>=t0);
   const X=t=>L+(t-t0)/(t1-t0)*pw;
   const fmtN=(v,d)=>(+v).toLocaleString(RPI_LOC,{minimumFractionDigits:d,maximumFractionDigits:d});
@@ -1043,7 +1048,7 @@ PAGES.fishfeeder=async el=>{
 function ffStateHtml(st){
   if(!st)return `<div class="feed"><div class="feed-ic">${icon('fish')}</div><div class="feed-b"><div class="feed-st">Krmítko neběží</div><div class="muted small">Spusť modul, aby fungovalo krmení podle plánu.</div></div></div>${hasPerm('modules')?`<div class="btns"><button class="btn ok wide" onclick="modAct('start','fishfeeder')">${icon('play')}Spustit krmítko</button></div>`:''}`;
   const [c,tot]=st.progress||[0,0];
-  const pct=st.feeding&&st.feed_started?Math.min(100,(Date.now()/1000-st.feed_started)/(st.duration_s||1)*100):0;
+  const pct=st.feeding&&st.feed_started?Math.min(100,(srvNow()-st.feed_started)/(st.duration_s||1)*100):0;
   return `<div class="feed"><div class="feed-ic${st.feeding?' busy':''}">${icon('fish')}</div><div class="feed-b">
       <div class="feed-st">${st.feeding?`Krmím… cyklus ${c}/${tot}`:'Připraveno'} ${st.relay_on?'<span class="badge ok">relé ON</span>':''}</div>
       <dl class="kv"><dt>Další krmení</dt><dd>${st.next_feed?fmtWhen(st.next_feed):'jen ruční'}</dd>${st.cycle_day!=null?`<dt>Cyklus</dt><dd>den ${st.cycle_day+1} z ${st.cycle_days.length} · dnes ${st.today_times.length?st.today_times.length+'×':'bez krmení'}</dd>`:''}
