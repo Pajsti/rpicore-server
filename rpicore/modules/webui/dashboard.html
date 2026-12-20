@@ -958,14 +958,14 @@ function mmss(t){t=Math.max(0,Math.floor(+t||0));return Math.floor(t/60)+':'+Str
 function mediaWidget(){
   const m=S.media||{},st=m.state||'stop',playing=st==='play';
   const STATE={play:'Přehrává',pause:'Pozastaveno',stop:'Zastaveno',offline:'MPD neodpovídá'};
-  const hasSong=st!=='stop'&&m.title,sp=m.source==='spotify';
+  const hasSong=st!=='stop'&&m.title,sp=m.source==='spotify',bt=m.source==='bluetooth';
   const pct=m.duration&&m.elapsed!=null?Math.min(100,m.elapsed/m.duration*100):0;
   return `<section class="card" id="d-media"><div class="ch"><h3>${icon('music')}Média</h3><div class="ch-act"><button class="btn sm" onclick="go('media')">Otevřít</button></div></div>
-    <div class="player"><div class="player-art${sp?' spotify':''}">${icon(m.radio?'radio':'music')}${hasSong&&!sp?coverImg(m.file):''}${sp&&m.cover?spCoverImg(m.cover):''}</div>
+    <div class="player"><div class="player-art${sp?' spotify':''}">${icon(bt?'bt':m.radio?'radio':'music')}${hasSong&&!sp&&!bt?coverImg(m.file):''}${sp&&m.cover?spCoverImg(m.cover):''}</div>
       <div class="player-i"><div class="player-t"${hasSong?' translate="no"':''}>${hasSong?esc(m.title):'Nic nehraje'}</div>
-        <div class="small muted">${sp?'Spotify Connect'+(m.client?' ('+esc(m.client)+')':'')+' · ':''}${esc(STATE[st]||st)}${hasSong&&m.artist?' · '+esc(m.artist):''}${m.radio&&hasSong?' · rádio':''}</div></div></div>
+        <div class="small muted">${sp?'Spotify Connect'+(m.client?' ('+esc(m.client)+')':'')+' · ':''}${bt?'Bluetooth'+(m.client?' ('+esc(m.client)+')':'')+' · ':''}${esc(STATE[st]||st)}${hasSong&&m.artist?' · '+esc(m.artist):''}${m.radio&&hasSong?' · rádio':''}</div></div></div>
     ${hasSong&&m.duration?`<div class="prog" style="margin-top:12px"><i style="width:${pct.toFixed(1)}%;background:var(--accent)"></i></div><div class="row between tiny muted" style="margin-top:4px"><span>${mmss(m.elapsed)}</span><span>${mmss(m.duration)}</span></div>`:''}
-    ${sp?'<div class="tiny muted" style="margin-top:12px;text-align:center">Přehrávání ovládej v aplikaci Spotify.</div>':`<div class="row" style="margin-top:12px;justify-content:center">
+    ${sp||bt?`<div class="tiny muted" style="margin-top:12px;text-align:center">${sp?'Přehrávání ovládej v aplikaci Spotify.':'Přehrávání ovládej v telefonu.'}</div>`:`<div class="row" style="margin-top:12px;justify-content:center">
       <button class="pbtn" onclick="dashMedia('prev_track')" aria-label="Předchozí">${icon('prev')}</button>
       <button class="pbtn main" onclick="dashMedia(${playing?"'pause'":"'play'"})" aria-label="${playing?'Pauza':'Přehrát'}">${icon(playing?'pause':'play')}</button>
       <button class="pbtn" onclick="dashMedia('stop_playback')" aria-label="Stop">${icon('stop')}</button>
@@ -1361,6 +1361,7 @@ PAGES.media=async el=>{
           <div class="btns"><button class="btn ok" onclick="btScan(this)">${icon('search')}Hledat zařízení</button><button class="btn" onclick="btConnect(this)">${icon('link')}Připojit</button><button class="btn sm danger" onclick="run('media','bt_disconnect',[],'Odpojeno')">Odpojit</button></div>
           <div id="bt-scan-out" style="margin-top:10px"></div></div>
         <div class="btns"><button class="btn pri" onclick="saveAudioOut(this)">Uložit výstup</button></div>`)}
+      ${card('Bluetooth přijímač','bt',`<div id="btrx"><div class="skel" style="height:60px"></div></div>`)}
       ${card('Spotify Connect','music',`
         ${tg('sp-en',sp.enabled,'Spotify Connect (librespot)',`V aplikaci Spotify se objeví jako „${esc(sp.name||'RPIcore')}“.`)}
         <div class="fg" style="margin-top:6px">${fld('Název zařízení',inp('sp-name',sp.name||'RPIcore'))}${sp.engine==='soloist'?fld('Kvalita',`<div class="small muted" style="padding:8px 0">Spotify Soloist kvalitu nevolí – řídí ji aplikace Spotify (Nastavení › Kvalita zvuku, u Premium až Lossless).</div><input type="hidden" id="sp-br" value="${esc(sp.bitrate||320)}">`):fld('Datový tok (librespot)',sel('sp-br',[[96,'96 kb/s – úsporná'],[160,'160 kb/s – normální'],[320,'320 kb/s – velmi vysoká']],sp.bitrate||320))}</div>
@@ -1377,7 +1378,7 @@ PAGES.media=async el=>{
     </div>
     </div></details>
   </div>`;
-  after(el,()=>{selectAO(_aoMode);castRxStatus();spEngLoad();libLoad();btVolLoad();queueLoad();mediaLive();
+  after(el,()=>{selectAO(_aoMode);castRxStatus();spEngLoad();libLoad();btVolLoad();queueLoad();mediaLive();btRxLoad();cleanups.push(()=>clearTimeout(_btRxT));
     const t=setInterval(seekTick,1000);cleanups.push(()=>clearInterval(t));});
 };
 let _libPath='';
@@ -1428,6 +1429,30 @@ async function btVolLoad(){
   if(r.ok&&r.result&&r.result.available&&r.result.volume!=null){inp.disabled=false;inp.value=r.result.volume;volShow(inp,'btvol-v');}
   else{inp.disabled=true;$('#btvol-v').textContent='nepřipojen';}
 }
+// Bluetooth přijímač: telefon hraje do RPIcore jako do Bluetooth reproduktoru
+let _btRxT=null;
+async function btRxLoad(r){
+  const box=$('#btrx');if(!box)return;
+  if(!isRunning('media')){box.innerHTML='<div class="empty">Spusť modul Média.</div>';return;}
+  if(!r){const x=await API.call('media','bt_receiver_status',[true]);if(!x.ok){box.innerHTML=`<div class="note err">${esc(x.error)}</div>`;return;}r=x.result;}
+  if(!$('#btrx'))return;
+  const ph=r.phones||[];
+  const st=r.speaker_connected?'<span class="badge warn">vypnuto – je připojený reproduktor</span>'
+    :!r.enabled?'<span class="badge">vypnuto</span>':r.pairing?`<span class="badge ok">viditelný ještě ${r.pairing_left} s</span>`:'<span class="badge ok">zapnuto</span>';
+  box.innerHTML=`<div class="row between">${tg('btrx-en',r.enabled,'Telefon → RPIcore přes Bluetooth',`Telefon se k RPIcore připojí jako k reproduktoru „${esc(r.name)}“. Hraje do USB DACu.`)}</div>
+    <div class="row" style="margin-top:8px">${st}${r.enabled&&!r.agent?'<span class="badge err plain" title="apt install bluez-tools">chybí bt-agent</span>':''}</div>
+    ${r.streaming?`<div class="note" style="margin-top:10px">${icon('bt')} Hraje z telefonu <b>${esc(r.streaming.name)}</b>${r.streaming.title?': <span translate="no">'+esc(r.streaming.title)+'</span>':''}</div>`:''}
+    <div class="note small" style="margin-top:10px">Když se RPIcore připojí ke svému Bluetooth reproduktoru, přijímač se vypne a telefony odpojí. Pi Zero má jedno rádio pro Wi-Fi i Bluetooth, obojí najednou by sekalo.</div>
+    <div class="fg" style="margin-top:10px">${fld('Název pro telefony',inp('btrx-name',r.name||'RPIcore'))}</div>
+    <div class="btns"><button class="btn pri" onclick="btRxSave(this)">Uložit</button>${r.enabled&&!r.speaker_connected?(r.pairing?`<button class="btn" onclick="btRxCall(this,'bt_receiver_stop_pairing',[])">Skrýt</button>`:`<button class="btn ok" onclick="btRxCall(this,'bt_receiver_pair',[],'Teď v Bluetooth nastavení telefonu vyber „'+${ja(r.name||'RPIcore')}+'“ a potvrď párování')">${icon('search')}Spárovat nový telefon</button>`):''}</div>
+    ${ph.length?`<div class="list" style="margin-top:12px">${ph.map(p=>li('bt',esc(p.name),esc(p.mac)+(p.streaming?' · hraje':p.connected?' · připojený':p.blocked?' · čeká na odpojení repráku':''),
+      (p.connected?`<button class="btn sm" onclick="btRxCall(this,'bt_receiver_disconnect',[${ja(p.mac)}],'Odpojeno')">Odpojit</button>`:'')+`<button class="btn sm danger" onclick="btRxForget(${ja(p.mac)},${ja(p.name)},this)">Zapomenout</button>`)).join('')}</div>`:''}`;
+  clearTimeout(_btRxT);
+  if(page==='media')_btRxT=setTimeout(()=>btRxLoad(),r.pairing?3000:15000);
+}
+async function btRxCall(btn,m,args,okMsg){const r=await busy(btn,()=>run('media',m,args,okMsg));if(r)btRxLoad(r);}
+async function btRxSave(btn){const r=await busy(btn,()=>run('media','bt_receiver_set',[$('#btrx-en').checked,val('btrx-name').trim()],'Uloženo'));if(r)btRxLoad(r);}
+async function btRxForget(mac,name,btn){if(!confirm('Zapomenout telefon '+name+'? Pro další připojení ho bude potřeba znovu spárovat.'))return;btRxCall(btn,'bt_receiver_forget',[mac],'Zapomenuto');}
 async function btVolSet(inp){const r=await run('media','bt_set_volume',[+inp.value]);if(r&&r.volume!=null){inp.value=r.volume;volShow(inp,'btvol-v');}}
 async function mediaCmd(m){if(await run('media',m)!==undefined)setTimeout(()=>{if(page==='media'){refreshStatus();queueLoad();}},500);}
 async function mediaToggle(){
@@ -1494,13 +1519,13 @@ let _seekDrag=false,_mp={elapsed:0,duration:0,state:'stop',at:0,seekable:false};
 function mediaLive(){
   const m=S.media;if(!m)return;
   const STATE={play:'Přehrává',pause:'Pozastaveno',stop:'Zastaveno',offline:'MPD neodpovídá'};
-  const sp=m.source==='spotify';
+  const bt=m.source==='bluetooth',sp=m.source==='spotify'||bt;
   const t=$('#mp-title'),sub=$('#mp-sub'),pp=$('#mp-pp');
   if(t)t.textContent=m.state!=='stop'&&m.title?m.title:(m.title||'—');
-  if(sub)sub.textContent=(sp?'Spotify Connect'+(m.client?' ('+m.client+')':'')+' · ':'')+(STATE[m.state]||m.state)+(m.artist&&m.artist!==m.title?' · '+m.artist:'');
+  if(sub)sub.textContent=(sp?(bt?'Bluetooth':'Spotify Connect')+(m.client?' ('+m.client+')':'')+' · ':'')+(STATE[m.state]||m.state)+(m.artist&&m.artist!==m.title?' · '+m.artist:'');
   if(pp)pp.innerHTML=icon(m.state==='play'?'pause':'play');
-  document.querySelectorAll('.pctl .pbtn').forEach(b=>{b.disabled=sp;b.title=sp?'Ovládej v aplikaci Spotify':'';});
-  const art=document.querySelector('#content .player-art');if(art)art.classList.toggle('spotify',sp);
+  document.querySelectorAll('.pctl .pbtn').forEach(b=>{b.disabled=sp;b.title=sp?(bt?'Ovládej v telefonu':'Ovládej v aplikaci Spotify'):'';});
+  const art=document.querySelector('#content .player-art');if(art)art.classList.toggle('spotify',sp&&!bt);
   _mp={elapsed:+m.elapsed||0,duration:+m.duration||0,state:m.state,at:Date.now(),seekable:!sp&&!m.radio};
   const mf=!sp&&m.state!=='stop'&&m.file||'',sc=sp&&m.cover||'',ma=$('#mp-art'),ak=sc?'sp:'+sc:mf;
   if(ma&&ma.dataset.art!==ak){ma.dataset.art=ak;ma.dataset.file=mf;ma.querySelector('img')?.remove();if(sc)ma.insertAdjacentHTML('beforeend',spCoverImg(sc));else if(mf)ma.insertAdjacentHTML('beforeend',coverImg(mf));ma.classList.toggle('pick',!!mf);ma.title=mf?'Změnit obal písničky':'';const mc=$('#mp-cov');if(mc)mc.style.display=mf?'block':'none';}

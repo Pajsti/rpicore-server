@@ -125,7 +125,7 @@ or dark mode. Green means running or in order, red only an error.
 | **Přehled** | CPU / temperature / RAM / disk, room climate (values or 6 h / 24 h graphs), feeder, camera, now playing |
 | **Krmítko** | feed now, daily or N-day feeding plan, pulse timing, relay test, history, log |
 | **Kamera** | live view, Pryč/Doma mode, motion clips, microphone, focus / exposure / brightness, recordings |
-| **Média** | player with covers (also for Spotify), queue, radio, library, outputs, Spotify Connect engine |
+| **Média** | player with covers (also for Spotify), queue, radio, library, outputs, Spotify Connect engine, Bluetooth receiver (phone → Pi) |
 | **Automatizace** | GPIO, IF → THEN rules, physical buttons with multi-press |
 | **Síť / Úložiště / Tunel** | Pi-hole and WireGuard, Samba shares and users, USB disks, Cloudflare Tunnel |
 | **Monitor / Vývoj / Logy / Terminál** | history, scripts, live log, shell |

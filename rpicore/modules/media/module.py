@@ -7,6 +7,7 @@ Media Module v0.6.0
 - USB DAC support (ALSA hw device)
 - Bluetooth speaker (pipewire or bluealsa)
 - Reliable BT pairing via step-by-step bluetoothctl
+- Bluetooth receiver: phones play to the Pi like to a BT speaker (bt_receiver.py)
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge
+from rpicore.modules.media.bt_receiver import RECEIVER_DEFAULTS, BtReceiverMixin
 
 DEFAULTS: dict[str, Any] = {
     # Když dohraje poslední písnička fronty, pokračovat další písničkou z celé knihovny
@@ -85,6 +87,9 @@ DEFAULTS: dict[str, Any] = {
         "backend":            "pipewire",   # pipewire | bluealsa
         "sink_name":          "",
         "reconnect_interval": 30,
+        # The Pi as a Bluetooth speaker for phones (A2DP sink). Off while the speaker above
+        # is connected (one radio on the Pi Zero for Wi-Fi + both Bluetooth links).
+        "receiver":           dict(RECEIVER_DEFAULTS),
     },
 }
 
@@ -215,7 +220,7 @@ class _MPDClient:
 
 # ── Module ────────────────────────────────────────────────────────────────────
 
-class MediaModule(BaseModule):
+class MediaModule(BtReceiverMixin, BaseModule):
     INFO = ModuleInfo(
         name="media",
         version="0.6.0",
@@ -239,6 +244,7 @@ class MediaModule(BaseModule):
         self._last_song    = ""
         self._bt_connected = False
         self._active_output = "default"
+        self._rx_init()
 
     # ── lifecycle ──────────────────────────────────────────────────────────────
 
@@ -286,6 +292,8 @@ class MediaModule(BaseModule):
                                  daemon=True, name="media-bt")
             t.start(); self._threads.append(t)
 
+        self._rx_start()
+
         if self._config["spotify"]["enabled"]:
             self._start_spotify()
         if self._config.get("cast_receiver", {}).get("enabled"):
@@ -324,6 +332,7 @@ class MediaModule(BaseModule):
     def stop(self):
         self._flush_persist()          # neuložená hlasitost nesmí při restartu zmizet
         self._stop_event.set()
+        self._rx_stop()
         if self._mpd:
             try: self._mpd.stop(); self._mpd.disconnect()
             except Exception: pass
@@ -606,6 +615,8 @@ class MediaModule(BaseModule):
         else:
             self.log.warning("BT connect failed for %s — try manually: bluetoothctl connect %s", mac, mac)
 
+        if self._rx_cfg()["enabled"]:
+            self._rx_start_agent()     # bluetoothctl's own agent above replaced it as default
         return {"ok": ok_conn, "mac": mac, "steps": steps}
 
     def _wp_restart(self) -> tuple[bool, str]:
@@ -1851,6 +1862,7 @@ class MediaModule(BaseModule):
         except Exception:
             base["playback"] = "disconnected"
         base["bluetooth"]      = self.bt_status()
+        base["bt_receiver"]    = self.bt_receiver_status()
         base["usb_dac_enabled"]= self._config["usb_dac"]["enabled"]
         base["spotify_running"]= (
             self._spotify_proc is not None and self._spotify_proc.poll() is None

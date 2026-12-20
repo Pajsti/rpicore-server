@@ -90,8 +90,9 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
   controls, volume. *Hraje do:* shows where the sound really goes.
 - **Fronta** (queue), **Internetová rádia** (add your own stream URL), **Knihovna** (the MPD music
   library with search; *Pokračovat knihovnou* keeps playing after the queue ends, *Náhodně* = shuffle).
-- **Nastavení přehrávání** (fold-out): output (USB DAC, Bluetooth speaker), Spotify Connect and its
-  engine, MPD, Google Cast receiver.
+- **Nastavení přehrávání** (fold-out): output (USB DAC, Bluetooth speaker), Bluetooth receiver (a phone
+  plays to the Pi like to a Bluetooth speaker, see [audio-spotify.md](audio-spotify.md)), Spotify
+  Connect and its engine, MPD, Google Cast receiver.
 
 ### Chytrá domácnost, Automatizace, Google Cast
 - **Automatizace**: GPIO pins, IF → THEN rules (triggers such as `time:7:10` or

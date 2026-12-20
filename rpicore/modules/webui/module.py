@@ -1440,6 +1440,22 @@ class WebuiModule(BaseModule):
             except (TypeError, ValueError):
                 vol = None
             return {**sp, "source": "spotify", "radio": False, "pos": None, "qlen": None, "volume": vol}
+        try:
+            bt = md.bt_receiver_now_playing() if st.get("state") != "play" else {}
+        except Exception:
+            bt = {}
+        if bt and sp.get("state") != "play":
+            # a phone plays to the Pi over Bluetooth (AVRCP title, if the phone sends it)
+            try:
+                vol = float(md._config.get("volume", 0))
+            except (TypeError, ValueError):
+                vol = None
+            return {"state": "pause" if bt.get("status") == "paused" else "play",
+                    "source": "bluetooth", "title": bt.get("title") or bt.get("name", ""),
+                    "artist": bt.get("artist", ""), "album": bt.get("album", ""),
+                    "elapsed": bt.get("elapsed"), "duration": bt.get("duration"),
+                    "client": bt.get("name", ""), "radio": False, "pos": None, "qlen": None,
+                    "volume": vol}
         if st.get("state") == "offline":
             return {"state": "offline", "source": "mpd"}
         f = cs.get("file", "")

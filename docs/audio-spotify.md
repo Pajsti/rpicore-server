@@ -92,3 +92,27 @@ software reset brings it back. Plug the connector in with one firm push.
 
 **Média › Nastavení přehrávání › Bluetooth**: scan, pair, connect, disconnect. With PipeWire the music
 goes to the speaker while it is connected and back to the DAC when it disconnects.
+
+## Bluetooth receiver (phone → Pi)
+
+The Pi can also act as a Bluetooth speaker itself: a phone connects to it and plays through the USB DAC,
+next to Spotify Connect. **Média › Nastavení přehrávání › Bluetooth přijímač** (also in the app):
+
+1. Turn on *Telefon → RPIcore přes Bluetooth*. The name phones see is *Název pro telefony*
+   (default `RPIcore`, set as the Bluetooth adapter's alias).
+2. Click *Spárovat nový telefon*: the Pi is visible and pairable for 3 minutes. Pick it in the
+   phone's Bluetooth settings and confirm the code. The phone is trusted and reconnects later by itself.
+3. Play anything on the phone. MPD pauses when the phone starts; the dashboard shows the phone's
+   track (AVRCP) and the phone controls playback and volume.
+
+**The speaker has priority.** The Pi Zero 2 W has one radio for Wi-Fi and Bluetooth, so receiving
+from a phone and sending to a speaker at once would stutter. While the paired speaker is connected
+the receiver is off: phones are disconnected and blocked (so they stop retrying), and unblocked when
+the speaker disconnects. Pairing a new phone is refused while the speaker is connected.
+
+How it works: WirePlumber registers the A2DP sink (config fragment
+`~/.config/wireplumber/wireplumber.conf.d/60-rpicore-bluetooth.conf`, written by the media module:
+A2DP roles only, so phone calls are never routed to the Pi; the phone's stream is a playback stream
+linked to the default sink). `bt-agent` (bluez-tools) confirms pairing while the window is open.
+CLI: `rpicore call media bt_receiver_set true`, `bt_receiver_pair`, `bt_receiver_status`,
+`bt_receiver_forget AA:BB:…`.
