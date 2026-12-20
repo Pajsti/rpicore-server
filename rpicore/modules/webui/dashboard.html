@@ -1440,7 +1440,7 @@ async function btRxLoad(r){
   const st=r.speaker_connected?'<span class="badge warn">vypnuto – je připojený reproduktor</span>'
     :!r.enabled?'<span class="badge">vypnuto</span>':r.pairing?`<span class="badge ok">viditelný ještě ${r.pairing_left} s</span>`:'<span class="badge ok">zapnuto</span>';
   box.innerHTML=`<div class="row between">${tg('btrx-en',r.enabled,'Telefon → RPIcore přes Bluetooth',`Telefon se k RPIcore připojí jako k reproduktoru „${esc(r.name)}“. Hraje do USB DACu.`)}</div>
-    <div class="row" style="margin-top:8px">${st}${r.enabled&&!r.agent?'<span class="badge err plain" title="apt install bluez-tools">chybí bt-agent</span>':''}</div>
+    <div class="row" style="margin-top:8px">${st}${r.enabled&&!r.agent?'<span class="badge err plain">párovací agent neběží</span>':''}</div>
     ${r.streaming?`<div class="note" style="margin-top:10px">${icon('bt')} Hraje z telefonu <b>${esc(r.streaming.name)}</b>${r.streaming.title?': <span translate="no">'+esc(r.streaming.title)+'</span>':''}</div>`:''}
     <div class="note small" style="margin-top:10px">Když se RPIcore připojí ke svému Bluetooth reproduktoru, přijímač se vypne a telefony odpojí. Pi Zero má jedno rádio pro Wi-Fi i Bluetooth, obojí najednou by sekalo.</div>
     <div class="fg" style="margin-top:10px">${fld('Název pro telefony',inp('btrx-name',r.name||'RPIcore'))}</div>

@@ -3,8 +3,10 @@ Bluetooth receiver: the Pi acts as a Bluetooth speaker (A2DP sink) for phones.
 
 - PipeWire/WirePlumber does the audio: a phone's A2DP stream becomes a playback stream that
   goes to the default sink (USB DAC), like any other player.
-- `bt-agent` (bluez-tools) answers pairing requests while the pairing window is open
-  (discoverable + pairable for a few minutes, started from the WebUI or the app).
+- A pairing agent (a `bluetoothctl` session on a pseudo-terminal, kept by rpicore) confirms
+  pairing while the pairing window is open (discoverable + pairable for a few minutes, started
+  from the WebUI or the app). `bt-agent -d` from bluez-tools was tried first: its daemon never
+  answers BlueZ (the phone waits on "Pairing…") and ignores SIGTERM.
 - The Pi's own speaker has priority: the Pi Zero 2 W has one radio for Wi-Fi and Bluetooth,
   and a phone→Pi→speaker relay would stutter. While the paired speaker is connected, the
   receiver is off: phones are disconnected and blocked, and unblocked when the speaker leaves.
@@ -25,7 +27,6 @@ from pathlib import Path
 from typing import Any
 
 UUID_AUDIO_SOURCE = "0000110a-0000-1000-8000-00805f9b34fb"   # the device sends A2DP audio (a phone)
-AGENT_PINS = Path("/run/rpicore/bt-agent.pins")
 BLOCKED_FILE = Path.home() / ".local/share/rpicore/bt-receiver-blocked.json"
 WP_CONF_NAME = "60-rpicore-bluetooth.conf"
 WP_CONF = """\
@@ -35,6 +36,8 @@ WP_CONF = """\
 # - only A2DP roles: the Pi plays to a speaker (a2dp_source) and receives from phones
 #   (a2dp_sink); no headset roles, so phone calls never get routed to the Pi
 # - a phone's stream is a playback stream, linked to the default sink automatically
+# - a phone's stream gets a big buffer (~85 ms): the Pi Zero shares one radio between Wi-Fi and
+#   Bluetooth, packets arrive in bursts, and a small quantum turns every gap into a stutter
 wireplumber.profiles = {
   main = {
     monitor.bluez.seat-monitoring = disabled
@@ -48,6 +51,10 @@ monitor.bluez.rules = [
   {
     matches = [ { device.name = "~bluez_card.*" } ]
     actions = { update-props = { bluez5.media-source-role = playback } }
+  }
+  {
+    matches = [ { node.name = "~bluez_input.*" } ]
+    actions = { update-props = { node.latency = "4096/48000" } }
   }
 ]
 """
@@ -170,12 +177,14 @@ class BtReceiverMixin:
                 "paired": bool(_v(d, "Paired")), "trusted": bool(_v(d, "Trusted")),
                 "blocked": bool(_v(d, "Blocked")), "connected": bool(_v(d, "Connected")),
                 "source": UUID_AUDIO_SOURCE in [u.lower() for u in (_v(d, "UUIDs") or [])],
-                "speaker": mac == speaker, "streaming": False, "track": None,
+                "speaker": mac == speaker, "streaming": False, "a2dp": False, "track": None,
             }
         for path, ifaces in objs.items():
             tr = ifaces.get("org.bluez.MediaTransport1")
             if tr is not None:
                 dev = devs.get(_v(tr, "Device", ""))
+                if dev:
+                    dev["a2dp"] = True             # an A2DP stream is set up (idle or playing)
                 # an active transport of any device but the speaker = a phone sending audio to us
                 if dev and not dev["speaker"] and _v(tr, "State") == "active":
                     dev["streaming"] = True
@@ -207,47 +216,116 @@ class BtReceiverMixin:
             self._btctl(f"system-alias {rx['name']}", timeout=5)
         self._rx_start_agent()
 
-    # ── pairing agent (bt-agent from bluez-tools) ──────────────────────────────
+    # ── pairing agent (bluetoothctl on a pty) ─────────────────────────────────
 
     def _rx_start_agent(self) -> None:
-        """bt-agent -d answers without a terminal: with the pin file "* *" it confirms the
-        numeric comparison phones show, and it authorizes services only for paired devices.
-        BlueZ itself refuses pairing unless the adapter is pairable (the pairing window)."""
-        if not shutil.which("bt-agent"):
-            self.log.warning("BT receiver: bt-agent missing (apt install bluez-tools)")
+        """Run `bluetoothctl --agent DisplayYesNo` as the default agent and answer its prompts:
+        passkey confirmation / pairing only while the pairing window is open, service
+        authorization unless the speaker is connected. BlueZ itself refuses pairing outside
+        the window anyway (adapter not pairable)."""
+        if not shutil.which("bluetoothctl"):
+            self.log.warning("BT receiver: bluetoothctl missing (apt install bluez)")
             return
         with self._rx_lock:
-            self._rx_stop_agent()
-            AGENT_PINS.parent.mkdir(parents=True, exist_ok=True)
-            AGENT_PINS.write_text("# rpicore: accept the passkey phones display\n* *\n")
-            os.chmod(AGENT_PINS, 0o600)
-            r = subprocess.run(["bt-agent", "-c", "DisplayYesNo", "-p", str(AGENT_PINS), "-d"],
-                               capture_output=True, text=True, timeout=10)
-            self._rx_agent_running = r.returncode == 0
-            if not self._rx_agent_running:
-                self.log.warning("bt-agent failed: %s", (r.stderr or r.stdout).strip()[:200])
-            elif not self._rx_pair_until:
-                time.sleep(0.5)            # bt-agent turns the adapter pairable on start
+            if self._rx_agent_alive():
+                self._rx_agent_send("default-agent")      # e.g. after bt_pair's own agent
+                return
+            import pty
+            master, slave = pty.openpty()
+            try:
+                proc = subprocess.Popen(["bluetoothctl", "--agent", "DisplayYesNo"],
+                                        stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+                                        start_new_session=True)
+            finally:
+                os.close(slave)
+            self._rx_agent = (proc, master)
+            self._rx_agent_running = True
+            threading.Thread(target=self._rx_agent_reader, args=(proc, master),
+                             daemon=True, name="media-btagent").start()
+            time.sleep(1)
+            self._rx_agent_send("default-agent")
+            if not self._rx_pair_until:
+                time.sleep(0.5)            # registering an agent makes the adapter pairable
                 self._btctl("pairable off", timeout=5)
+        self.log.info("BT receiver: pairing agent running (bluetoothctl pid %s)", proc.pid)
 
-    _AGENT_PAT = f"^bt-agent .*{AGENT_PINS}"     # anchored: never matches a shell quoting it
+    def _rx_agent_send(self, line: str) -> None:
+        a = getattr(self, "_rx_agent", None)
+        if a:
+            try:
+                os.write(a[1], (line + "\n").encode())
+            except OSError:
+                pass
+
+    def _rx_agent_reader(self, proc, master: int) -> None:
+        import re as _re
+        import select
+        buf = ""
+        while proc.poll() is None:
+            try:
+                r, _, _ = select.select([master], [], [], 1.0)
+                if not r:
+                    continue
+                data = os.read(master, 4096)
+            except OSError:
+                break
+            if not data:
+                break
+            chunk = _re.sub(r"\x1b\[[0-9;]*[A-Za-z]|\r", "", data.decode(errors="replace"))
+            buf = (buf + chunk)[-2000:]
+            # Trust a phone the moment it is bonded: right after pairing it connects A2DP, and an
+            # untrusted device would wait for authorization (the phone then says "Couldn't connect").
+            for m in _re.finditer(r"Device ((?:[0-9A-F]{2}:){5}[0-9A-F]{2}) (?:Paired|Bonded): yes", chunk):
+                if self._rx_pair_until and m.group(1) != (self._config["bluetooth"].get("mac") or "").upper():
+                    try:
+                        os.write(master, f"trust {m.group(1)}\n".encode())
+                    except OSError:
+                        pass
+                    self.log.info("BT receiver: trusting %s right after pairing", m.group(1))
+            if "(yes/no)" not in buf:
+                continue
+            prompt = buf[buf.rfind("[agent]"):] if "[agent]" in buf else buf[-300:]
+            buf = ""
+            pairing = bool(self._rx_pair_until) and self._rx_cfg()["enabled"]
+            if "Authorize service" in prompt:
+                ok = self._rx_cfg()["enabled"] and not self._rx_state.get("speaker_connected")
+            else:                          # Confirm passkey / Accept pairing / Authorize
+                ok = pairing
+            self.log.info("BT receiver agent: %s → %s", " ".join(prompt.split())[:120],
+                          "yes" if ok else "no")
+            try:
+                os.write(master, b"yes\n" if ok else b"no\n")
+            except OSError:
+                break
+        try:
+            os.close(master)
+        except OSError:
+            pass
+        a = getattr(self, "_rx_agent", None)
+        if a and a[0] is proc:
+            self._rx_agent = None
+            self._rx_agent_running = False
 
     def _rx_stop_agent(self) -> None:
-        # bt-agent -d forks; it catches SIGTERM but does not exit (seen with bluez-tools
-        # 2.0~20170911), which made systemd wait 90 s on rpicore stop. TERM, then KILL:
-        # BlueZ drops the agent by itself when its D-Bus name disappears.
-        subprocess.run(["pkill", "-TERM", "-f", self._AGENT_PAT], capture_output=True, timeout=5)
-        for _ in range(10):
-            if not self._rx_agent_alive():
-                break
-            time.sleep(0.1)
-        else:
-            subprocess.run(["pkill", "-KILL", "-f", self._AGENT_PAT], capture_output=True, timeout=5)
+        a = getattr(self, "_rx_agent", None)
+        self._rx_agent = None
         self._rx_agent_running = False
+        if not a:
+            return
+        proc, _ = a
+        try:
+            os.write(a[1], b"quit\n")
+            proc.wait(timeout=2)
+        except Exception:
+            proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
 
     def _rx_agent_alive(self) -> bool:
-        r = subprocess.run(["pgrep", "-f", self._AGENT_PAT], capture_output=True, timeout=5)
-        return r.returncode == 0
+        a = getattr(self, "_rx_agent", None)
+        return bool(a and a[0].poll() is None)
 
     # ── pairing window ─────────────────────────────────────────────────────────
 
@@ -423,6 +501,13 @@ class BtReceiverMixin:
             active = {p["mac"] for p in st["phones"] if p["streaming"]}
             started = active - self._rx_active
             self._rx_active = active
+            if started:
+                # the DAC may have been re-plugged: WirePlumber then opens it at its own saved
+                # (often low) volume, MPD/rpicore would only fix it on the next volume change
+                try:
+                    self._apply_dac_volume()
+                except Exception as exc:
+                    self.log.debug("DAC volume: %s", exc)
             if started and rx.get("pause_mpd", True) and getattr(self, "_mpd", None):
                 try:
                     if self._cmd(self._mpd.status).get("state") == "play":
@@ -433,7 +518,25 @@ class BtReceiverMixin:
             if started:
                 self._bus.emit("media.bt_receiver", {"streaming": sorted(started)})
 
-            # pairable only inside the pairing window (bt-agent or anything else may turn it on)
+            # A phone connected but A2DP did not come up (seen right after pairing: the phone's own
+            # attempt hangs and it says "Couldn't connect") → the Pi connects the audio itself.
+            if rx["enabled"] and not speaker_on:
+                now = time.time()
+                waiting = getattr(self, "_rx_no_a2dp", {})
+                for p in st["phones"]:
+                    if p["connected"] and not p["a2dp"]:
+                        since = waiting.setdefault(p["mac"], now)
+                        last = getattr(self, "_rx_a2dp_try", {}).get(p["mac"], 0)
+                        if now - since >= 6 and now - last > 60:
+                            self._rx_a2dp_try = {**getattr(self, "_rx_a2dp_try", {}), p["mac"]: now}
+                            self.log.info("BT receiver: %s connected without audio — connecting A2DP", p["name"])
+                            threading.Thread(target=self._btctl, args=(f"connect {p['mac']}",),
+                                             kwargs={"timeout": 25}, daemon=True).start()
+                    else:
+                        waiting.pop(p["mac"], None)
+                self._rx_no_a2dp = waiting
+
+            # pairable only inside the pairing window (registering an agent turns it on)
             if st["adapter"].get("pairable") and not self._rx_pair_until:
                 self._btctl("pairable off", timeout=5)
 
@@ -445,6 +548,7 @@ class BtReceiverMixin:
                                **(streaming.get("track") or {})} if streaming else None),
             }
             if (rx["enabled"] and not speaker_on and not self._rx_agent_running
+                    and not self._stop_event.is_set()
                     and time.time() - getattr(self, "_rx_agent_try", 0) > 60):
-                self._rx_agent_try = time.time()     # bt-agent missing/failing: retry once a minute
+                self._rx_agent_try = time.time()     # agent died / missing: retry once a minute
                 self._rx_enable_bluez()

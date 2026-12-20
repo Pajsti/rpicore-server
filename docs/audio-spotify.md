@@ -113,6 +113,8 @@ the speaker disconnects. Pairing a new phone is refused while the speaker is con
 How it works: WirePlumber registers the A2DP sink (config fragment
 `~/.config/wireplumber/wireplumber.conf.d/60-rpicore-bluetooth.conf`, written by the media module:
 A2DP roles only, so phone calls are never routed to the Pi; the phone's stream is a playback stream
-linked to the default sink). `bt-agent` (bluez-tools) confirms pairing while the window is open.
+linked to the default sink). The pairing agent is a `bluetoothctl --agent DisplayYesNo` session that
+rpicore keeps on a pseudo-terminal and answers itself: it confirms pairing only while the window is
+open. (`bt-agent -d` from bluez-tools does not work for this: its daemon never answers BlueZ.)
 CLI: `rpicore call media bt_receiver_set true`, `bt_receiver_pair`, `bt_receiver_status`,
 `bt_receiver_forget AA:BB:…`.
