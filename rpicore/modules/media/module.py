@@ -1661,10 +1661,100 @@ class MediaModule(BtReceiverMixin, BaseModule):
         dur = (st.get("duration_ms") or 0) / 1000 or None
         if dur:
             pos = min(pos, dur)
-        return {"state": state, "title": st.get("name", ""),
-                "artist": ", ".join(st.get("artists") or []), "album": st.get("album", ""),
-                "elapsed": round(pos, 1), "duration": dur, "client": st.get("client", ""),
-                "cover": st.get("cover", ""), "event_ts": st.get("event_ts", 0)}
+        out = {"state": state, "title": st.get("name", ""),
+               "artist": ", ".join(st.get("artists") or []), "album": st.get("album", ""),
+               "elapsed": round(pos, 1), "duration": dur, "client": st.get("client", ""),
+               "cover": st.get("cover", ""), "event_ts": st.get("event_ts", 0)}
+        if self._soloist_running():
+            # Soloist can be controlled through its WebSocket (librespot can't)
+            vol = st.get("volume")
+            out.update(controls=True, shuffle=bool(st.get("shuffle")),
+                       repeat=st.get("repeat") or "off", actions=st.get("actions") or [],
+                       spotify_volume=int(vol) if isinstance(vol, (int, float)) else None,
+                       context=st.get("context") or "", context_type=st.get("context_type") or "")
+        return out
+
+    # ── Spotify Soloist remote control (WebSocket commands) ───────────────────
+
+    def _soloist_running(self) -> bool:
+        cmd, p = self._spotify_cmd, self._spotify_proc
+        return bool(cmd and p is not None and p.poll() is None
+                    and cmd[0][0] == self._soloist_binary())
+
+    def _soloist_request(self, command: str, expect: str = "command_result", **fields):
+        from rpicore.modules.media import soloist_ws
+        if not self._soloist_running():
+            raise RuntimeError("Ovládání Spotify umí jen Spotify Soloist a ten teď neběží")
+        port = int(self._soloist_cfg().get("ws_port") or 47290)
+        try:
+            return soloist_ws.request("127.0.0.1", port, command, expect=expect, **fields)
+        except soloist_ws.SoloistError as exc:
+            if "authentication" in str(exc):
+                raise RuntimeError("Soloist není přihlášený – nejdřív na RPIcore pusť hudbu "
+                                   "z aplikace Spotify") from None
+            raise RuntimeError(f"Spotify: {exc}") from None
+        except OSError as exc:
+            raise RuntimeError(f"Spotify Soloist neodpovídá ({exc})") from None
+
+    _SPOTIFY_ACTIONS = ("play", "pause", "toggle", "next", "prev", "seek",
+                        "shuffle", "repeat", "volume")
+
+    def spotify_control(self, action: str, value=None) -> dict:
+        """Control Spotify Soloist like the Spotify app does.
+        action: play | pause | toggle | next | prev | seek (value = seconds) |
+                shuffle (value = bool) | repeat (value = off|context|track) | volume (value = 0–100).
+        Returns the new spotify_state()."""
+        action = str(action or "").lower()
+        if action == "toggle":
+            action = "pause" if self.spotify_state().get("state") == "play" else "play"
+        if action in ("play", "pause"):
+            self._soloist_request(action)
+        elif action == "next":
+            self._soloist_request("skip_next")
+        elif action == "prev":
+            self._soloist_request("skip_prev")
+        elif action == "seek":
+            self._soloist_request("seek", position_ms=max(0, int(float(value or 0) * 1000)))
+        elif action == "shuffle":
+            on = value if isinstance(value, bool) else str(value).lower() in ("1", "true", "on")
+            self._soloist_request("set_shuffle", enabled=on)
+        elif action == "repeat":
+            mode = ("context" if value else "off") if isinstance(value, bool) \
+                else str(value or "off").lower()
+            if mode not in ("off", "context", "track"):
+                raise ValueError("repeat: off | context | track")
+            # Soloist sets repeat with two switches; the order avoids a moment with both on
+            if mode == "track":
+                self._soloist_request("set_repeat_context", enabled=False)
+                self._soloist_request("set_repeat_track", enabled=True)
+            else:
+                self._soloist_request("set_repeat_track", enabled=False)
+                self._soloist_request("set_repeat_context", enabled=mode == "context")
+        elif action == "volume":
+            vol = max(0, min(100, int(float(value))))
+            self._soloist_request("set_volume", volume=vol)
+            sol = self._config["spotify"].setdefault("soloist", {})
+            sol["volume"] = vol
+            self._persist_later("spotify")
+        else:
+            raise ValueError("action: " + " | ".join(self._SPOTIFY_ACTIONS))
+        self._bus.emit("media.spotify_control", {"action": action})
+        time.sleep(0.25)                     # let the WebSocket event land in spotify-state.json
+        return self.spotify_state()
+
+    def spotify_queue(self, limit: int = 20) -> dict:
+        """What Spotify plays next / played before (Soloist only, at most 10 each way)."""
+        from rpicore.modules.media import soloist_ws
+        ev = self._soloist_request("get_queue", expect="queue_changed", limit=max(0, int(limit)))
+        def item(e):
+            e = e.get("item", e) if isinstance(e, dict) else {}
+            st: dict = {}
+            soloist_ws._apply_item(st, e)
+            return {"title": st.get("name", ""), "artist": ", ".join(st.get("artists") or []),
+                    "duration": (st.get("duration_ms") or 0) / 1000 or None,
+                    "cover": st.get("cover", ""), "uri": st.get("track_id", "")}
+        return {"previous": [item(e) for e in ev.get("previous") or []],
+                "upcoming": [item(e) for e in ev.get("upcoming") or []]}
 
     def _spawn_spotify(self) -> None:
         args, env = self._spotify_cmd

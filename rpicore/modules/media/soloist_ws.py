@@ -70,51 +70,86 @@ def events(host: str, port: int, stop=None, alive: Callable[[], bool] | None = N
            ) -> Iterator[dict]:
     """Yield events until the socket closes, `stop` is set or `alive()` turns False."""
     sock = connect(host, port)
-    sock.settimeout(2.0)
     try:
         send_command(sock, "get_state")
-        msg, msg_op = b"", 0
-        while not (stop is not None and stop.is_set()) and (alive is None or alive()):
-            try:
-                b0, b1 = _recv_exact(sock, 2)
-            except socket.timeout:
-                continue
-            sock.settimeout(10.0)               # rest of a frame arrives promptly
-            fin, op, n = b0 & 0x80, b0 & 0x0F, b1 & 0x7F
-            if n == 126:
-                n = struct.unpack("!H", _recv_exact(sock, 2))[0]
-            elif n == 127:
-                n = struct.unpack("!Q", _recv_exact(sock, 8))[0]
-            mask = _recv_exact(sock, 4) if b1 & 0x80 else b""
-            data = _recv_exact(sock, n) if n else b""
-            sock.settimeout(2.0)
-            if mask:
-                data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
-            if op == 0x8:                       # close
-                return
-            if op == 0x9:                       # ping → pong
-                _send_frame(sock, 0xA, data)
-                continue
-            if op in (0x1, 0x2):
-                msg, msg_op = data, op
-            elif op == 0x0:
-                msg += data
-            else:
-                continue
-            if fin and msg_op == 0x1:
-                try:
-                    ev = json.loads(msg.decode("utf-8"))
-                except ValueError:
-                    ev = None
-                msg = b""
-                if isinstance(ev, dict):
-                    yield ev
+        yield from _messages(sock, lambda: not (stop is not None and stop.is_set())
+                             and (alive is None or alive()))
     finally:
         try:
             _send_frame(sock, 0x8)
         except OSError:
             pass
         sock.close()
+
+
+class SoloistError(RuntimeError):
+    """Soloist answered a command with an `error` event."""
+
+
+def request(host: str, port: int, command: str, expect: str = "command_result",
+            timeout: float = 6.0, **fields: Any) -> dict:
+    """Send one command on a short-lived connection and return Soloist's answer: the
+    `command_result` for control commands, or the event named by `expect` for queries
+    (get_queue → queue_changed). An `error` event raises SoloistError."""
+    sock = connect(host, port, timeout=timeout)
+    deadline = time.monotonic() + timeout
+    try:
+        send_command(sock, command, **fields)
+        for ev in _messages(sock, lambda: time.monotonic() < deadline, poll=0.5):
+            t = ev.get("type")
+            if t == "error":
+                raise SoloistError(str(ev.get("message") or "Soloist error"))
+            if t == expect and (expect != "command_result" or ev.get("command") in (None, command)):
+                return ev
+        raise TimeoutError(f"Soloist neodpověděl na {command}")
+    finally:
+        try:
+            _send_frame(sock, 0x8)
+        except OSError:
+            pass
+        sock.close()
+
+
+def _messages(sock: socket.socket, keep_going: Callable[[], bool], poll: float = 2.0
+              ) -> Iterator[dict]:
+    """Decode JSON text messages from the socket while `keep_going()` is True."""
+    sock.settimeout(poll)
+    msg, msg_op = b"", 0
+    while keep_going():
+        try:
+            b0, b1 = _recv_exact(sock, 2)
+        except socket.timeout:
+            continue
+        sock.settimeout(10.0)               # rest of a frame arrives promptly
+        fin, op, n = b0 & 0x80, b0 & 0x0F, b1 & 0x7F
+        if n == 126:
+            n = struct.unpack("!H", _recv_exact(sock, 2))[0]
+        elif n == 127:
+            n = struct.unpack("!Q", _recv_exact(sock, 8))[0]
+        mask = _recv_exact(sock, 4) if b1 & 0x80 else b""
+        data = _recv_exact(sock, n) if n else b""
+        sock.settimeout(poll)
+        if mask:
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        if op == 0x8:                       # close
+            return
+        if op == 0x9:                       # ping → pong
+            _send_frame(sock, 0xA, data)
+            continue
+        if op in (0x1, 0x2):
+            msg, msg_op = data, op
+        elif op == 0x0:
+            msg += data
+        else:
+            continue
+        if fin and msg_op == 0x1:
+            try:
+                ev = json.loads(msg.decode("utf-8"))
+            except ValueError:
+                ev = None
+            msg = b""
+            if isinstance(ev, dict):
+                yield ev
 
 
 # ── event → now-playing dict ──────────────────────────────────────────────────
@@ -168,6 +203,20 @@ def _apply_position(st: dict, pos: Any) -> None:
         st["position_ms"], st["ts"] = int(pos), time.time()
 
 
+def _apply_options(st: dict, opts: Any) -> None:
+    if isinstance(opts, dict):
+        if "shuffle" in opts:
+            st["shuffle"] = bool(opts.get("shuffle"))
+        if opts.get("repeat") in ("off", "context", "track"):
+            st["repeat"] = opts["repeat"]
+
+
+def _apply_context(st: dict, ctx: Any) -> None:
+    if isinstance(ctx, dict):
+        st["context"] = _name(ctx)
+        st["context_type"] = ctx.get("entity_type") or ""
+
+
 def apply_event(st: dict, ev: dict) -> bool:
     """Fold one Soloist event into `st`; True when something visible changed."""
     t = ev.get("type")
@@ -182,10 +231,23 @@ def apply_event(st: dict, ev: dict) -> bool:
         _apply_position(st, ev.get("position"))
         if ev.get("volume") is not None:
             st["volume"] = ev.get("volume")
+        _apply_options(st, ev.get("options"))
+        _apply_context(st, ev.get("context"))
+        acts = ev.get("available_actions")
+        if isinstance(acts, dict):
+            st["actions"] = sorted(acts)
+    elif t == "options_changed":
+        _apply_options(st, ev.get("options") if isinstance(ev.get("options"), dict) else ev)
+    elif t == "context_changed":
+        _apply_context(st, ev.get("context") if isinstance(ev.get("context"), dict) else ev)
     elif t == "track_changed":
         _apply_item(st, ev.get("item"))
     elif t == "playback_changed":
         st["state"] = _STATUS.get(ev.get("status"), st.get("state", "stop"))
+        _apply_position(st, ev.get("position"))
+        acts = ev.get("available_actions")
+        if isinstance(acts, dict):
+            st["actions"] = sorted(acts)
     elif t == "position_sync":
         _apply_position(st, ev.get("position"))
     elif t == "volume_changed":

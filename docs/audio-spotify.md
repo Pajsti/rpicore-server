@@ -59,6 +59,16 @@ Things to know:
 - What is playing (title, artists, album, cover, position) is read from Soloist's local WebSocket and
   shown in the dashboard, the apps and the watch. The cover comes from Spotify's image server
   (`https://i.scdn.co/…`).
+- **Remote control (Soloist only):** while Soloist plays, the dashboard, the phone app (screen, widget,
+  and the notification if *Zobrazovat i při Spotify Connect* is on) and the watch control it like the
+  Spotify app: play/pause, previous/next, seek, shuffle, repeat (off → playlist → track) and the
+  Spotify queue (read-only). Commands go through the same local WebSocket
+  (`rpicore call media spotify_control next`, actions `play|pause|toggle|next|prev|seek <s>|shuffle
+  <bool>|repeat off|context|track|volume <0–100>`). Soloist must be logged in, i.e. picked in the
+  Spotify app at least once since it started. librespot has no such API, so with it the controls stay
+  in the Spotify app.
+- **Two volume sliders:** *DAC* is the RPIcore volume (USB DAC hardware mixer, same as for MPD);
+  *Spotify* is Soloist's own volume, the one the Spotify app's slider moves.
 - **Lossless on a Pi Zero 2 W**: lossless tracks are 25–40 MB and Soloist caches them on the SD card.
   On a slow card this stalls playback when changing songs. Use a fast A1/A2 card, or choose
   *Velmi vysoká* (320 kbps) in the Spotify app.
