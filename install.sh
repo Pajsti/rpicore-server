@@ -440,7 +440,9 @@ Environment=HOME=$REAL_HOME
 Environment=RPICORE_USER=$REAL_USER
 WorkingDirectory=$REAL_HOME
 ExecStart=/usr/local/bin/rpicore serve
-ExecStop=/bin/kill -TERM \$MAINPID
+# SIGTERM only to rpicore itself: it stops its ffmpeg, Spotify and Bluetooth helpers in order
+KillMode=mixed
+TimeoutStopSec=40
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=30

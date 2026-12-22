@@ -8,6 +8,9 @@ rpicore — entry point.
 import os
 import signal
 import sys
+import threading
+
+STOP_DEADLINE = 25      # s; the unit has TimeoutStopSec=40
 
 
 def _sudo_check() -> None:
@@ -45,6 +48,37 @@ def _is_serve(argv: list[str]) -> bool:
     return False
 
 
+def install_shutdown(manager, deadline: float = STOP_DEADLINE) -> None:
+    """Stop the modules on SIGTERM / SIGINT, once, and never hang longer than *deadline*."""
+    import logging
+    log = logging.getLogger("rpicore")
+    started = []
+
+    def _give_up():
+        import faulthandler
+        log.error("Shutdown is stuck after %s s, exiting. Where it hangs:", deadline)
+        try:
+            faulthandler.dump_traceback(file=sys.__stderr__, all_threads=True)
+        finally:
+            os._exit(0)
+
+    def _shutdown(*_):
+        # A second signal must not run stop_all() again inside the first one: the handler
+        # interrupts the main thread wherever it is, even while it stops a module.
+        if started:
+            return
+        started.append(True)
+        log.info("Shutting down…")
+        t = threading.Timer(deadline, _give_up)
+        t.daemon = True
+        t.start()
+        manager.stop_all()
+        sys.exit(0)
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, _shutdown)
+
+
 def main() -> None:
     from rpicore.cli.parser import cli
 
@@ -59,14 +93,7 @@ def main() -> None:
     manager = ctx["manager"]
     manager.autostart()
 
-    def _shutdown(*_):
-        import logging
-        logging.getLogger("rpicore").info("Shutting down…")
-        manager.stop_all()
-        sys.exit(0)
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, _shutdown)
+    install_shutdown(manager)
 
     cli(prog_name="rpicore", obj=ctx)
 

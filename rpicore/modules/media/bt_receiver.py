@@ -117,10 +117,16 @@ class BtReceiverMixin:
 
     def _rx_stop(self) -> None:
         """Called from stop(). Close the pairing window and stop the agent; paired phones stay."""
-        try:
-            self._rx_close_window()
-        except Exception:
-            pass
+        # the poll thread may hold the lock during slow Bluetooth calls: don't wait for it forever
+        if self._rx_lock.acquire(timeout=5):
+            try:
+                self._rx_close_window()
+            except Exception:
+                pass
+            finally:
+                self._rx_lock.release()
+        else:
+            self.log.warning("BT receiver: busy, stopping without closing the pairing window")
         self._rx_stop_agent()
 
     def _rx_write_wp_conf(self) -> None:
@@ -227,6 +233,8 @@ class BtReceiverMixin:
             self.log.warning("BT receiver: bluetoothctl missing (apt install bluez)")
             return
         with self._rx_lock:
+            if self._stop_event.is_set():
+                return                     # the module is stopping
             if self._rx_agent_alive():
                 self._rx_agent_send("default-agent")      # e.g. after bt_pair's own agent
                 return
@@ -242,7 +250,7 @@ class BtReceiverMixin:
             self._rx_agent_running = True
             threading.Thread(target=self._rx_agent_reader, args=(proc, master),
                              daemon=True, name="media-btagent").start()
-            time.sleep(1)
+            self._stop_event.wait(1)
             self._rx_agent_send("default-agent")
             if not self._rx_pair_until:
                 time.sleep(0.5)            # registering an agent makes the adapter pairable
@@ -314,7 +322,7 @@ class BtReceiverMixin:
             return
         proc, _ = a
         try:
-            os.write(a[1], b"quit\n")
+            proc.terminate()               # no write to the pty here, that could block
             proc.wait(timeout=2)
         except Exception:
             proc.kill()

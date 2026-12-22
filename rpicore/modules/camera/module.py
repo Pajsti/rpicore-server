@@ -35,6 +35,7 @@ import json
 import os
 import queue
 import re
+import select
 import socket
 import subprocess
 import threading
@@ -56,6 +57,7 @@ DEFAULTS: dict[str, Any] = {
     "fps":           30,
     "preview_fps":   15,
     "preview_scale": [640, 360],
+    "stall_timeout": 10,       # s without a picture → restart ffmpeg (0 = never)
     # False = pass the camera's own JPEG frames through (no decode/re-encode).
     # Re-encoding 720p on a Pi Zero 2 W pegs the CPU and runs it out of RAM.
     "preview_transcode": False,
@@ -214,6 +216,8 @@ class CameraModule(BaseModule):
         self._prev_jpeg: bytes | None       = None
         self._last_frame_time: float | None = None
         self._ffmpeg_proc                   = None
+        self._stalls: int                   = 0      # restarts in a row because of no picture
+        self._stall_count: int              = 0      # the same since the start (status)
         self._manual_rec_proc               = None
         self._manual_rec_lock               = threading.Lock()
         self._manual_rec_path: str | None   = None
@@ -327,7 +331,8 @@ class CameraModule(BaseModule):
             except Exception as exc:
                 self.log.error("Capture loop error: %s", exc)
             if not self._stop_event.is_set():
-                self._stop_event.wait(3.0)
+                # a camera that stays dead: 3, 6, 12 … 60 s, so that it isn't reopened all the time
+                self._stop_event.wait(min(60.0, 3.0 * 2 ** max(0, min(self._stalls, 6) - 1)))
 
     def _build_cmd(self) -> tuple[list[str], str | None]:
         dev = self._config.get("device", 0)
@@ -488,13 +493,26 @@ class CameraModule(BaseModule):
 
         buf = b""
         frames = 0
+        # After an unclean restart the webcam may accept ffmpeg but send nothing usable: ffmpeg then
+        # runs forever without output. Opening the device again helps.
+        limit = float(self._config.get("stall_timeout", 10) or 0)
+        last = time.monotonic() + 10       # the first picture may take longer
+        fd = proc.stdout.fileno()
 
         while not self._stop_event.is_set() and self._mode != "home":
             if proc.poll() is not None:
                 self.log.warning("ffmpeg exited (rc=%s)", proc.returncode)
                 break
+            if limit and time.monotonic() - last > limit:
+                self._stalls += 1
+                self._stall_count += 1
+                self.log.warning("No picture from the camera for %d s, restarting ffmpeg (%d. time in a row)",
+                                 limit if frames else limit + 10, self._stalls)
+                break
             try:
-                chunk = proc.stdout.read1(65536)   # don't wait for a full buffer (delayed the picture)
+                if not select.select([fd], [], [], 1.0)[0]:
+                    continue
+                chunk = os.read(fd, 65536)         # don't wait for a full buffer (delayed the picture)
             except Exception:
                 break
             if not chunk:
@@ -517,6 +535,8 @@ class CameraModule(BaseModule):
                     self._frame_seq += 1
                     self._new_frame.notify_all()
                 frames += 1
+                if frames == 30:
+                    self._stalls = 0               # really running again
                 if frames == 1:
                     # auto exposure settles in the first seconds – not motion
                     self._motion_mute_until = time.monotonic() + 3
@@ -524,6 +544,7 @@ class CameraModule(BaseModule):
                 self._clip_feed(frame)
                 # motion detection on every frame
                 self._check_motion(frame)
+                last = time.monotonic()
 
         self._stop_zones()
         self._kill_ffmpeg()
@@ -541,6 +562,7 @@ class CameraModule(BaseModule):
         except Exception:
             try:
                 proc.kill()
+                proc.wait(timeout=2)
             except Exception:
                 pass
 
@@ -1116,6 +1138,7 @@ class CameraModule(BaseModule):
             "motion_count":   self._motion_count,
             "motion_zones":   len(clean_zones(self._config.get("motion", {}).get("zones"))),
             "stream_token":   self._stream_token,
+            "stall_restarts": self._stall_count,
             "has_frame":      self._latest_jpeg is not None,
             "frame_age_s":    round(time.monotonic() - self._last_frame_time, 1)
                               if self._last_frame_time is not None else None,

@@ -154,3 +154,10 @@ What worked when moving a Pi Zero 2 W to a faster card:
 - 5 wrong passwords lock an address for a minute, 30 from the whole internet lock public logins for up to
   5 minutes. Home devices are not affected. The default password never works from the internet.
 - Tests: `python -m unittest discover tests`.
+
+## Stopping and the camera watchdog
+
+- `systemctl stop|restart rpicore` stops the modules in order. If one hangs, the service exits by itself after
+  25 s and the log shows where each thread was (`journalctl -u rpicore`, "Shutdown is stuck").
+- No picture from the camera for `camera.stall_timeout` seconds (10; 20 for the first picture) restarts ffmpeg,
+  with growing pauses up to 60 s when it doesn't help. `stall_restarts` in the camera status counts it; 0 turns it off.
