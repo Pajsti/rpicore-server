@@ -30,6 +30,7 @@ Config (config.yaml):
 from __future__ import annotations
 
 import collections
+import hmac
 import json
 import os
 import queue
@@ -124,9 +125,9 @@ class _Handler(BaseHTTPRequestHandler):
         p = parsed.path
         qs = parse_qs(parsed.query)
 
-        # token auth — skip for /status (used internally)
+        # token auth
         tok = self.cam._stream_token
-        if p != "/status" and qs.get("token", [""])[0] != tok:
+        if not hmac.compare_digest(qs.get("token", [""])[0].encode(), tok.encode()):
             self.send_response(401)
             self.send_header("Content-Type", "text/plain")
             self.end_headers()

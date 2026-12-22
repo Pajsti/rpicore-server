@@ -141,3 +141,16 @@ What worked when moving a Pi Zero 2 W to a faster card:
 | Camera has no picture | camera mode *Doma* means no picture by design; check the USB webcam with `ls /dev/video*` |
 | Pi-hole not used by devices | the router must hand out the Pi as DNS; devices pick it up when they reconnect; a fixed DNS on a PC bypasses it |
 | SSH warns that the host key changed | after a reinstall – restore the old host keys, or remove the old entry from `known_hosts` |
+
+## Opening the dashboard to the internet (Tailscale Funnel, tunnels)
+
+- `mytail funnel on` publishes only the RPIcore panel (`https://<name>.<tailnet>.ts.net:8443`).
+  `mytail funnel on all` adds port 80 (portal and Pi-hole admin) on 443; avoid it unless you need it.
+- The internet always needs the password. Admin devices skip the login only from a LAN or Tailscale
+  address, never from a public or loopback one, whatever role the address has in the access list.
+- A login from an unknown address gets only the default rights. Give the address a role in the access list for more.
+- Under your own local domain, add it to `webui.trusted_domains` (e.g. `["home.example"]`), otherwise admin
+  devices are asked for the password there (protection against DNS rebinding).
+- 5 wrong passwords lock an address for a minute, 30 from the whole internet lock public logins for up to
+  5 minutes. Home devices are not affected. The default password never works from the internet.
+- Tests: `python -m unittest discover tests`.

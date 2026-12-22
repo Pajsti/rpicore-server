@@ -209,7 +209,8 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent);width:18px;hei
 .clim-v small{font-size:14px;font-weight:600;color:var(--muted);margin-left:2px}
 .clim-s{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .clim-t{font-size:12px;font-weight:600;margin-left:6px}
-@media (max-width:520px){.clim-v{font-size:21px}.clim{gap:8px}.clim-i{padding:10px}}
+.clim-ch h3{flex:1 0 auto}
+@media (max-width:520px){.clim-v{font-size:21px}.clim{gap:8px}.clim-i{padding:10px}.clim-ch .sub{order:3;flex:1 0 100%;margin-top:-6px}.clim-h{font-size:11px}.clim-h svg{display:none}.clim-s{white-space:normal}}
 .bar{height:5px;background:var(--card2);border-radius:99px;margin-top:10px;overflow:hidden}
 .bar>i{display:block;height:100%;border-radius:99px;transition:width .5s,background .5s}
 .c-ok{color:var(--okc)}.c-warn{color:var(--yellow)}.c-hot{color:var(--red)}
@@ -872,7 +873,7 @@ function climateWidget(){
   const err=c.error&&!c.ts?`<div class="note err" style="margin-top:8px">Čidlo neodpovídá: ${esc(c.error)}</div>`:'';
   const item=(ic,lbl,val,unit,trend,sub)=>`<div class="clim-i"><div class="clim-h">${icon(ic)}${lbl}</div><div class="clim-v">${val}<small>${unit}</small>${trend}</div><div class="clim-s">${sub||'&nbsp;'}</div></div>`;
   const graphs=climView()==='graph'&&c.ts;
-  return `<section class="card"><div class="ch"><h3>${icon('temp')}Klima</h3><span class="sub" id="clim-sub">${esc(c.model||'čidlo')}${age!=null?' · '+(age<60?'před '+age+' s':'před '+Math.round(age/60)+' min'):''}${c.stale||c.error&&c.ts?' · <span style="color:var(--red,#f87171)">data nejsou aktuální</span>':''}</span>${c.ts?climSwitch():''}</div>
+  return `<section class="card"><div class="ch clim-ch"><h3>${icon('temp')}Klima</h3><span class="sub" id="clim-sub">${esc(c.model||'čidlo')}${age!=null?' · '+(age<60?'před '+age+' s':'před '+Math.round(age/60)+' min'):''}${c.stale||c.error&&c.ts?' · <span style="color:var(--red,#f87171)">data nejsou aktuální</span>':''}</span>${c.ts?climSwitch():''}</div>
     ${graphs?`<div id="clg" class="clg"></div>`:c.ts?`<div class="clim">
       ${item('temp','Teplota',num(c.temperature,1),' °C',tr(t.temperature,'°C',0.2),c.span_h>=1?`${Math.round(c.span_h)} h: ${num(c.temp_min,1)} – ${num(c.temp_max,1)} °C`:'')}
       ${item('drop','Vlhkost',num(h,0),' %',tr(t.humidity,'%',1),hum)}
@@ -2249,7 +2250,7 @@ async function loadFan(){const r=await API.shell('rpifan status 2>&1');const s=$
   const ok=r.ok&&r.exit_code===0;s.textContent=ok?r.stdout.trim().slice(0,80):'rpifan nenalezen';
   sw.checked=ok&&/\b(on|manual)\b/i.test(r.stdout);sw.disabled=!ok;}
 async function setFan(sw){const r=await API.shell('rpifan '+(sw.checked?'on':'off')+' 2>&1');if(!(r.ok&&r.exit_code===0)){sw.checked=!sw.checked;toast('Chyba: '+(r.stdout||r.error||''),'err');}else{toast('Ventilátor '+(sw.checked?'zapnut':'vypnut'));loadFan();}}
-const MYTAIL=[['funnel','Funnel','veřejně na internetu: :443 → Pi-hole, :8443 → RPIcore'],['lan','LAN access','domácí síť (LAN) přes tailnet'],['exit','Exit node','RPi jako výstupní uzel pro internet']];
+const MYTAIL=[['funnel','Funnel','RPIcore veřejně na internetu (https, port 8443), jen s heslem'],['lan','LAN access','domácí síť (LAN) přes tailnet'],['exit','Exit node','RPi jako výstupní uzel pro internet']];
 function parseMytail(t){const sec=k=>{const i=t.indexOf(k+':');if(i<0)return null;const rest=t.slice(i+k.length+1),j=rest.search(/\n(Funnel|LAN access|Exit node):/);return j<0?rest:rest.slice(0,j);};
   const f=sec('Funnel'),l=sec('LAN access'),e=sec('Exit node');return f===null||l===null||e===null?null:{funnel:/Funnel on/i.test(f),lan:/ZAPNUT/.test(l),exit:/ZAPNUT/.test(e)};}
 async function loadMytail(){const r=await API.shell('mytail status 2>&1'),st=$('#mt-status');if(!st)return;
@@ -2257,7 +2258,7 @@ async function loadMytail(){const r=await API.shell('mytail status 2>&1'),st=$('
   st.textContent=p?MYTAIL.map(([k,l])=>l+' '+(p[k]?'zap.':'vyp.')).join(' · '):(r.ok?'mytail nenalezen':(r.error||'chyba'));
   MYTAIL.forEach(([k])=>{const sw=$('#mt-'+k);if(sw){sw.checked=!!(p&&p[k]);sw.disabled=!p;}});}
 async function setMytail(k,sw){
-  const on=sw.checked,warn={funnel:on?'Funnel zveřejní Pi-hole a panel RPIcore na internetu (https). Opravdu zapnout?':null,
+  const on=sw.checked,warn={funnel:on?'Funnel zveřejní panel RPIcore na internetu (https, port 8443). Chrání ho jen heslo, měj ho dlouhé. Opravdu zapnout?':null,
     lan:on?null:'Vypnout LAN access? Kdo se do domácí sítě připojuje přes Tailscale (např. WLED), ztratí přístup.',
     exit:on?null:'Vypnout exit node? Zařízení, která přes RPi chodí na internet, přijdou o spojení.'}[k];
   if(warn&&!confirm(warn)){sw.checked=!on;return;}
@@ -2271,7 +2272,7 @@ async function serverRestart(){if(!confirm('Restartovat RPIcore?'))return;await 
 async function piPower(a){if(!confirm(a==='reboot'?'Restartovat Raspberry Pi?':'Vypnout Raspberry Pi? Zapnout ho půjde jen fyzicky.'))return;API.shell('systemctl '+a);toast(a==='reboot'?'RPi se restartuje…':'RPi se vypíná…');if(a==='reboot')waitBack(20000);}
 function waitBack(delay=4000){setTimeout(function poll(){fetch('/api/status',{credentials:'same-origin'}).then(r=>{if(r.ok)location.reload();else setTimeout(poll,2000);}).catch(()=>setTimeout(poll,2000));},delay);}
 async function changePw(btn){
-  const n=val('pw-new');if(n.length<4){toast('Nové heslo musí mít aspoň 4 znaky','err');return;}
+  const n=val('pw-new');if(n.length<10){toast('Nové heslo musí mít aspoň 10 znaků','err');return;}
   if(n!==val('pw-new2')){toast('Hesla se neshodují','err');return;}
   const r=await busy(btn,()=>API.post('/api/password',{old:val('pw-old'),new:n}));
   if(r.ok){done(btn,'Změněno');['pw-old','pw-new','pw-new2'].forEach(i=>$('#'+i).value='');}else toast(r.error||'Chyba','err');

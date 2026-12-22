@@ -9,7 +9,7 @@ WebUI Module v3.0
 - All API/page routes protected by auth middleware + per-IP permissions
 """
 from __future__ import annotations
-import hashlib, hmac, html as _html, json, os, re, queue, secrets, socket, threading, time, subprocess, mimetypes
+import hashlib, hmac, html as _html, ipaddress, json, os, re, queue, secrets, socket, threading, time, subprocess, mimetypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,9 @@ DEFAULTS: dict[str, Any] = {
     "wled_url":      "",                       # odkaz na portálu (port 80), např. http://192.168.1.50; prázdné = bez dlaždice WLED
     "password_hash": "",          # pbkdf2$salt$hash (or legacy sha256 hex); empty = use `password`
     "password":      "rpicore",   # plain, only used while no password_hash is set
+    # Own local domains (e.g. ["home.example"]) under which admin devices skip the login too.
+    # Under an unknown domain the password is asked for (protection against DNS rebinding).
+    "trusted_domains": [],
 }
 
 # Lokální CLI (`rpicore …` na Pi) se ověřuje tajným tokenem, který služba při startu zapíše sem.
@@ -44,6 +47,35 @@ PBKDF2_ROUNDS = 100_000       # ~0.3 s on a Pi Zero 2 W
 LOGIN_MAX_FAILS = 5           # failed logins per IP …
 LOGIN_WINDOW    = 300         # … within this many seconds → locked
 LOGIN_LOCK      = 60          # lock duration (s)
+PUBLIC_MAX_FAILS = 30         # failed logins from the whole internet within LOGIN_WINDOW → locked
+MIN_PASSWORD    = 10
+
+_LOCAL_SUFFIXES = (".ts.net", ".local", ".lan", ".home", ".internal", ".home.arpa", ".localhost")
+# LAN, link-local and Tailscale (100.64/10, fd7a:…)
+_HOME_NETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+                                                "100.64.0.0/10", "fc00::/7", "fe80::/10")]
+
+
+def _norm_ip(raw: str) -> str:
+    """Canonical address, or "" when it isn't one."""
+    try:
+        a = ipaddress.ip_address(raw.strip().strip("[]").split("%")[0])
+    except ValueError:
+        return ""
+    return str(getattr(a, "ipv4_mapped", None) or a)
+
+
+def _is_home_ip(ip: str) -> bool:
+    """LAN or Tailscale address. Loopback is not: tunnels and proxies on the Pi connect from it."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(a.version == n.version and a in n for n in _HOME_NETS)
+
+
+def _hostname(netloc: str) -> str:
+    return (urlparse("//" + netloc.strip()).hostname or "").rstrip(".").lower()
 
 # config keys never sent to the browser
 _SECRET_KEYS = {"password", "password_hash", "token", "web_password", "secret",
@@ -109,9 +141,9 @@ class _SessionStore:
         with self._lock:
             self._sessions.pop(token, None)
 
-    def revoke_all(self):
+    def revoke_all(self, keep: str = ""):
         with self._lock:
-            self._sessions.clear()
+            self._sessions = {t: e for t, e in self._sessions.items() if keep and t == keep}
 
 
 _store = _SessionStore()
@@ -121,21 +153,34 @@ class _LoginLimiter:
     def __init__(self):
         self._fails: dict[str, list[float]] = {}
         self._lock = threading.Lock()
+        self.busy  = threading.Lock()     # one password check at a time (parallel guesses, CPU)
+
+    @staticmethod
+    def _key(ip: str) -> str:
+        # one IPv6 customer has a whole /64, so count per network
+        return str(ipaddress.ip_network(ip + "/64", strict=False)) if ":" in ip else ip
 
     def locked(self, ip: str) -> bool:
         now = time.time()
         with self._lock:
-            fails = [t for t in self._fails.get(ip, []) if now - t < LOGIN_WINDOW]
-            self._fails[ip] = fails
+            for k in list(self._fails):
+                self._fails[k] = [t for t in self._fails[k] if now - t < LOGIN_WINDOW]
+                if not self._fails[k]:
+                    del self._fails[k]
+            # many addresses guessing together; home devices are not affected
+            if not _is_home_ip(ip) and len(self._fails.get("public", [])) >= PUBLIC_MAX_FAILS:
+                return True
+            fails = self._fails.get(self._key(ip), [])
             return len(fails) >= LOGIN_MAX_FAILS and now - fails[-1] < LOGIN_LOCK
 
     def fail(self, ip: str):
         with self._lock:
-            self._fails.setdefault(ip, []).append(time.time())
+            for k in [self._key(ip)] + ([] if _is_home_ip(ip) else ["public"]):
+                self._fails.setdefault(k, []).append(time.time())
 
     def reset(self, ip: str):
         with self._lock:
-            self._fails.pop(ip, None)
+            self._fails.pop(self._key(ip), None)
 
 
 _limiter = _LoginLimiter()
@@ -175,9 +220,10 @@ class IPACLManager:
       default — meta default_perms (by default nothing beyond dashboard stats)
 
     Modes (_meta.mode):
-      acl        — IP roles apply, admins skip login
+      acl        — IP roles apply, admins on the LAN / Tailscale skip login
       login_only — login required, everyone gets all perms
-      open       — no auth at all
+      open       — no auth at all on the LAN / Tailscale
+    Requests from the internet (Funnel, tunnels, port forwarding) always need the password.
 
     Storage: ~/.config/rpicore/ip_acl.json
     """
@@ -486,7 +532,7 @@ document.getElementById('f').addEventListener('submit',async e=>{
     const d=await r.json();
     if(d.ok){
       let dest=new URLSearchParams(location.search).get('next')||'/rpicore';
-      if(!dest.startsWith('/')||dest.startsWith('//')) dest='/rpicore';
+      if(!/^\\/(?![\\/\\\\])/.test(dest)) dest='/rpicore';
       location.href=dest; return;
     }
     err.textContent=d.error==='locked'?'Příliš mnoho pokusů — zkus to za minutu.':'Špatné heslo';
@@ -594,6 +640,7 @@ self.addEventListener('fetch', e => {
 class _H(BaseHTTPRequestHandler):
     webui: "WebuiModule" = None
     protocol_version = "HTTP/1.0"
+    timeout = 60                 # a client that stops reading / sending doesn't hold a thread forever
     def log_message(self, *a): pass
 
     def _cookie(self) -> str:
@@ -609,10 +656,39 @@ class _H(BaseHTTPRequestHandler):
         # Trust X-Forwarded-For only from a local reverse proxy (Caddy, cloudflared).
         # Otherwise anyone could send "X-Forwarded-For: <admin IP>" and skip login.
         if peer in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
-            fwd = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-            if fwd:
-                return fwd
-        return peer
+            # Proxies append to the header, so only its END is trustworthy – the beginning may
+            # have been sent by the client itself.
+            for part in reversed(",".join(self.headers.get_all("X-Forwarded-For", [])).split(",")):
+                ip = _norm_ip(part)
+                if not ip:
+                    break
+                if not ipaddress.ip_address(ip).is_loopback:
+                    return ip
+            return "127.0.0.1"
+        return _norm_ip(peer) or peer
+
+    def _login_free(self) -> bool:
+        """May this request skip the login (admin device / open mode)? Only at home: LAN or
+        Tailscale, opened by a local name. The internet always needs the password."""
+        if self.headers.get("Tailscale-Funnel-Request") or not _is_home_ip(self._client_ip()):
+            return False
+        host = _hostname(self.headers.get("Host", ""))
+        if not host or "." not in host or _norm_ip(host) or host.endswith(_LOCAL_SUFFIXES):
+            return True
+        own = [str(d).lower().strip(".") for d in self.webui._config.get("trusted_domains") or []]
+        return any(host == d or host.endswith("." + d) for d in own if d)
+
+    def _same_origin(self) -> bool:
+        """False for a POST sent by a foreign web page. Admin devices have no cookie that the
+        browser would hold back, so without this any site could control the Pi through them."""
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin")
+        o = urlparse(origin).netloc.lower()
+        ok = [self.headers.get("Host", "")]
+        if self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            ok.append(self.headers.get("X-Forwarded-Host", ""))
+        return bool(o) and o in [h.strip().lower() for h in ok]
 
     def _cli(self) -> bool:
         """Požadavek z lokálního CLI: spojení z loopbacku, bez proxy hlavičky, se správným tokenem."""
@@ -627,13 +703,11 @@ class _H(BaseHTTPRequestHandler):
         if self._cli():
             return True
         ip = self._client_ip()
-        _acl.touch(ip)
-        mode = _acl._mode()
-        if mode == "open":
-            return True
-        if mode == "acl" and _acl.is_admin(ip):
-            return True
-        return _store.valid(self._cookie())
+        ok = (self._login_free() and _acl.is_admin(ip)) or _store.valid(self._cookie())
+        # scanners from the internet must not fill the list (and the SD card)
+        if ok or _is_home_ip(ip):
+            _acl.touch(ip)
+        return ok
 
     def _perms(self) -> list[str]:
         if self._cli():
@@ -790,6 +864,8 @@ class _H(BaseHTTPRequestHandler):
         p = posixpath.normpath(urlparse(self.path).path) or "/"
         if p.startswith("//"):
             p = "/" + p.lstrip("/")
+        if not self._same_origin():
+            return self._json({"ok": False, "error": "Požadavek z cizí stránky odmítnut"}, 403)
         try:
             body = self._read_json()
         except ValueError:
@@ -798,11 +874,20 @@ class _H(BaseHTTPRequestHandler):
         # Public
         if p == "/api/login":
             ip = self._client_ip()
-            if _limiter.locked(ip):
+            if not _limiter.busy.acquire(timeout=5):
                 return self._json({"ok": False, "error": "locked"}, 429)
-            result = self.webui._api_login(body)
+            try:
+                if _limiter.locked(ip):
+                    return self._json({"ok": False, "error": "locked"}, 429)
+                # the well-known default password never works from the internet
+                blocked = self.webui._default_pw and not _is_home_ip(ip)
+                result = {"ok": False} if blocked else self.webui._api_login(body)
+                if not result["ok"]:
+                    _limiter.fail(ip)
+            finally:
+                _limiter.busy.release()
             if not result["ok"]:
-                _limiter.fail(ip)
+                self.webui.log.warning("Failed login from %s", ip)
                 time.sleep(0.5)          # slow down brute force a little more
                 return self._json({"ok": False})
             _limiter.reset(ip)
@@ -855,7 +940,7 @@ class _H(BaseHTTPRequestHandler):
             return self._json(w._api_system(body))
         if p == "/api/password":
             if not self._require_perm("config"): return
-            return self._json(w._api_change_password(body))
+            return self._json(w._api_change_password(body, self._cookie()))
         if p == "/api/camera/mode":
             if not self._require_perm("motion"): return
             return self._json(w._api_camera_mode(body))
@@ -1009,7 +1094,7 @@ class _H(BaseHTTPRequestHandler):
 
     def _read_json(self):
         n = int(self.headers.get("Content-Length", 0) or 0)
-        if n > 1_000_000:
+        if not 0 <= n <= 1_000_000:
             raise ValueError("body too large")
         raw = self.rfile.read(n) if n else b""
         if not raw:
@@ -1029,6 +1114,8 @@ class _H(BaseHTTPRequestHandler):
             self.send_header("Content-Type", ct)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.send_header("Referrer-Policy", "same-origin")
             if cache:
                 self.send_header("Cache-Control", "public, max-age=86400")
             elif nocache:
@@ -1284,18 +1371,19 @@ class WebuiModule(BaseModule):
         self._default_pw = False
         self._persist("password_hash", "password")
 
-    def set_password(self, new_password: str) -> dict:
+    def set_password(self, new_password: str, keep_session: str = "") -> dict:
         """Change dashboard password (all other sessions are logged out)."""
-        if not new_password or len(new_password) < 4:
-            raise ValueError("Heslo musí mít aspoň 4 znaky")
+        if len(new_password or "") < MIN_PASSWORD:
+            raise ValueError("Heslo musí mít aspoň 10 znaků")
         self._store_password_hash(_hash_password(new_password))
+        _store.revoke_all(keep_session)
         return {"ok": True}
 
-    def _api_change_password(self, body: dict) -> dict:
+    def _api_change_password(self, body: dict, session: str = "") -> dict:
         if not _verify_password(str(body.get("old", "")), self._config.get("password_hash", "")):
             return {"ok": False, "error": "Současné heslo nesouhlasí"}
         try:
-            self.set_password(str(body.get("new", "")))
+            self.set_password(str(body.get("new", "")), session)
         except ValueError as e:
             return {"ok": False, "error": str(e)}
         return {"ok": True}
@@ -1607,7 +1695,7 @@ class WebuiModule(BaseModule):
             return {"ok": False, "error": f"Metoda '{method}' není dostupná"}
         try:
             result = getattr(mod, method)(*args, **kwargs)
-            return {"ok": True, "result": _redact(result) if module == "webui" else result}
+            return {"ok": True, "result": _redact(result) if module == "webui" or method == "get_status_info" else result}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 

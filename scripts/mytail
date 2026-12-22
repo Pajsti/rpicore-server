@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # mytail – jednotné ovládání Tailscale (Funnel + LAN access)
 #
-#   mytail funnel|funn|-f  on|off     veřejný Funnel (80 -> 443, 8888 -> 8443)
+#   mytail funnel|funn|-f  on|off     veřejný Funnel jen pro RPIcore (8888 -> 8443)
+#   mytail funnel on all              navíc i port 80 (portál a správa Pi-hole) -> 443
 #   mytail lan|-l          on|off     sdílení domácí sítě (LAN) přes tailnet
 #   mytail exit|-e         on|off     Pi jako exit node
 #   mytail status|-s                  stav všeho (výchozí bez argumentů)
@@ -18,7 +19,8 @@ if [[ $EUID -ne 0 ]]; then SUDO="sudo"; else SUDO=""; fi
 usage() {
     cat <<USAGE
 Použití:
-  mytail funnel | funn | -f on | off    Veřejný Funnel (localhost:80 -> :443, localhost:8888 -> :8443)
+  mytail funnel | funn | -f on | off    Veřejný Funnel pro RPIcore (localhost:8888 -> :8443)
+  mytail funnel on all                Navíc portál a správa Pi-hole (localhost:80 -> :443)
   mytail lan | -l on | off            LAN access ($LAN_ROUTE)
   mytail exit | exitnode | -e on | off  Exit node (Pi jako výstupní uzel)
   mytail status | -s                Stav Funnelu a LAN access
@@ -27,7 +29,11 @@ USAGE
 
 funnel_on() {
     $SUDO tailscale up
-    $SUDO tailscale funnel --bg --https=443  http://localhost:80
+    if [[ "$1" == all ]]; then
+        $SUDO tailscale funnel --bg --https=443 http://localhost:80
+    else
+        $SUDO tailscale funnel --https=443 off >/dev/null 2>&1 || true
+    fi
     $SUDO tailscale funnel --bg --https=8443 http://localhost:8888
     echo "Funnel ZAPNUTÝ."
 }
@@ -84,7 +90,7 @@ arg="${2:-}"
 case "$cmd" in
     funnel|funn|-f|--funnel)
         case "$arg" in
-            on)  funnel_on ;;
+            on)  funnel_on "${3:-}" ;;
             off) funnel_off ;;
             *)   echo "Použití: mytail funnel on | off"; exit 1 ;;
         esac
