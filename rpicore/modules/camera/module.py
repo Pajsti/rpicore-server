@@ -25,6 +25,7 @@ Config (config.yaml):
     enabled:       false
     sensitivity:   25          # 1–100, higher = more sensitive
     cooldown:      5           # seconds between alerts
+    zones:         []          # drawn areas to watch / ignore, see zones.py
 """
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ import json
 import os
 import queue
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -43,6 +45,7 @@ from socketserver import ThreadingMixIn
 from typing import Any
 
 from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge
+from rpicore.modules.camera.zones import ZoneDetector, clean_zones
 
 DEFAULTS: dict[str, Any] = {
     "device":        0,
@@ -68,6 +71,7 @@ DEFAULTS: dict[str, Any] = {
         "sensitivity": 25,
         "cooldown":    5,
         "record":      False,   # save a video clip (with pre-buffer) on motion
+        "zones":       [],      # [{"mode": "watch"|"ignore", "points": [[x, y], ...]}], x/y 0..1
     },
     # Video clips: the last pre_seconds of frames are always kept in RAM, so a
     # clip starts *before* the trigger. Frames are muxed as-is (no re-encode).
@@ -101,6 +105,7 @@ DEFAULTS: dict[str, Any] = {
 }
 
 _MAX_BUF = 8 * 1024 * 1024
+STREAM_BUF = 96 * 1024      # socket buffer of the live stream (one or two frames)
 
 
 class _ThreadHTTP(ThreadingMixIn, HTTPServer):
@@ -138,17 +143,28 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             delay = 1 / max(self.cam._config.get("preview_fps", 5), 1)
+            # Small send buffer: on a slow line old frames must not pile up in it (that showed
+            # as seconds of lag, e.g. after changing the exposure). Frames are skipped instead.
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, STREAM_BUF)
+            seq, due = -1, 0.0
             try:
-                while True:
-                    with self.cam._lock:
-                        frame = self.cam._latest_jpeg
+                while self.cam._mode != "home" and not self.cam._stop_event.is_set():
+                    wait = due - time.monotonic()
+                    if wait > 0:
+                        time.sleep(wait)
+                    # only new frames – the camera is often slower than preview_fps;
+                    # after 5 s without one the last frame is repeated as a keep-alive
+                    with self.cam._new_frame:
+                        self.cam._new_frame.wait_for(lambda: self.cam._frame_seq != seq, timeout=5)
+                        frame, seq = self.cam._latest_jpeg, self.cam._frame_seq
+                    # a bit under the period, so a camera running at exactly preview_fps isn't halved
+                    due = time.monotonic() + delay * 0.8
                     if frame:
                         self.wfile.write(
                             b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
                             + frame + b"\r\n"
                         )
                         self.wfile.flush()
-                    time.sleep(delay)
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
@@ -190,6 +206,8 @@ class CameraModule(BaseModule):
         self._server                        = None
         self._stop_event                    = threading.Event()
         self._lock                          = threading.Lock()
+        self._new_frame                     = threading.Condition(self._lock)
+        self._frame_seq: int                = 0
         self._proc_lock                     = threading.Lock()
         self._latest_jpeg: bytes | None     = None
         self._prev_jpeg: bytes | None       = None
@@ -204,6 +222,10 @@ class CameraModule(BaseModule):
         self._current_rec: str | None       = None
         self._motion_last_alert: float      = 0.0
         self._motion_count: int             = 0
+        self._motion_mute_until: float      = 0.0    # after changing the image controls
+        self._zones: ZoneDetector | None    = None
+        self._ctl_lock                      = threading.Lock()
+        self._ctl_ranges: dict              = {}     # controls the camera has (name -> min/max)
         self._ring: collections.deque       = collections.deque()   # (t, jpeg)
         self._ring_last: float              = 0.0
         self._clip_lock                     = threading.Lock()
@@ -335,13 +357,13 @@ class CameraModule(BaseModule):
         if self._config.get("preview_transcode", False):
             vf = f"scale={pscale[0]}:{pscale[1]},fps={pfps}" if pscale else f"fps={pfps}"
             cmd += ["-map", "0:v", "-threads", "1", "-vf", vf, "-q:v", "8",
-                    "-f", "mjpeg", "pipe:1"]
+                    "-f", "mjpeg", "-flush_packets", "1", "pipe:1"]
         else:
             # camera JPEGs as-is; mjpeg2jpeg adds the Huffman tables some
             # webcams omit so browsers can show the frames. The stream
             # handler already limits what is sent to preview_fps.
             cmd += ["-map", "0:v", "-c:v", "copy", "-bsf:v", "mjpeg2jpeg",
-                    "-f", "mjpeg", "pipe:1"]
+                    "-f", "mjpeg", "-flush_packets", "1", "pipe:1"]
         return cmd, rec_path
 
     # ── image controls (V4L2) ──────────────────────────────────────────────────
@@ -374,37 +396,60 @@ class CameraModule(BaseModule):
             err = str(e)
         return {"controls": ctrls, "config": self._ctl_cfg(), "error": err}
 
-    def apply_controls(self) -> dict:
-        """Nastaví ostření, expozici, jas… podle konfigurace (i za běhu). Vrací chyby jednotlivých prvků."""
+    def apply_controls(self, only=None) -> dict:
+        """Nastaví ostření, expozici, jas… podle konfigurace (i za běhu). Vrací chyby jednotlivých prvků.
+        *only* = jen tyto klíče z controls (rychlé, pro tažení posuvníku)."""
         c = self._ctl_cfg()
-        have = self.camera_controls()["controls"]
-        want: list[tuple[str, int]] = []
-        def add(name, value):
-            if name in have and value is not None:
-                lo, hi = have[name].get("min"), have[name].get("max")
-                v = int(value)
-                if lo is not None and hi is not None:
-                    v = max(lo, min(hi, v))
-                want.append((name, v))
-        add("power_line_frequency", {50: 1, 60: 2, 0: 0}.get(int(c.get("power_line") or 0), 1))
-        add("brightness", c.get("brightness"))
-        add("contrast", c.get("contrast"))
-        # Auto režimy nejdřív – ruční hodnota jde nastavit až po jejich vypnutí.
-        add("focus_automatic_continuous", 1 if c.get("focus_auto") else 0)
-        if not c.get("focus_auto"):
-            add("focus_absolute", c.get("focus"))
-        add("auto_exposure", 3 if c.get("exposure_auto") else 1)
-        if not c.get("exposure_auto"):
-            add("exposure_time_absolute", c.get("exposure"))
-        errors = {}
-        for name, v in want:
-            try:
-                self._v4l2("-c", f"{name}={v}")
-            except Exception as e:
-                errors[name] = str(e)
+        with self._ctl_lock:
+            if only is None or not self._ctl_ranges:
+                self._ctl_ranges = self.camera_controls()["controls"]
+            have = self._ctl_ranges
+            want: list[tuple[str, int]] = []
+            def add(key, name, value):
+                if (only is None or key in only) and name in have and value is not None:
+                    lo, hi = have[name].get("min"), have[name].get("max")
+                    v = int(value)
+                    if lo is not None and hi is not None:
+                        v = max(lo, min(hi, v))
+                    want.append((name, v))
+            add("power_line", "power_line_frequency", {50: 1, 60: 2, 0: 0}.get(int(c.get("power_line") or 0), 1))
+            add("brightness", "brightness", c.get("brightness"))
+            add("contrast", "contrast", c.get("contrast"))
+            # Auto režimy nejdřív – ruční hodnota jde nastavit až po jejich vypnutí.
+            add("focus_auto", "focus_automatic_continuous", 1 if c.get("focus_auto") else 0)
+            if not c.get("focus_auto"):
+                add("focus", "focus_absolute", c.get("focus"))
+            add("exposure_auto", "auto_exposure", 3 if c.get("exposure_auto") else 1)
+            if not c.get("exposure_auto"):
+                add("exposure", "exposure_time_absolute", c.get("exposure"))
+            # the picture is about to change on purpose – that is not motion
+            self._motion_mute_until = time.monotonic() + 3
+            errors = {}
+            for name, v in want:
+                try:
+                    self._v4l2("-c", f"{name}={v}")
+                except Exception as e:
+                    errors[name] = str(e)
         if errors:
             self.log.warning("Camera controls: %s", errors)
         return {"ok": not errors, "applied": dict(want), "errors": errors}
+
+    def set_controls(self, values: dict, save: bool = True) -> dict:
+        """Změní prvky obrazu ({"exposure": 200}) hned v kameře a teprve pak je uloží.
+        save=False = jen vyzkoušet (tažení posuvníku), na disk se nic nezapíše."""
+        known = DEFAULTS["controls"]
+        clean = {k: (bool(v) if isinstance(known[k], bool) else int(v)) for k, v in dict(values).items() if k in known}
+        if not clean:
+            raise ValueError("Neznámé nastavení obrazu")
+        self._config["controls"] = {**self._ctl_cfg(), **clean}
+        only = set(clean)
+        # turning an automatic mode off brings back the stored manual value
+        if "exposure_auto" in only: only.add("exposure")
+        if "focus_auto" in only: only.add("focus")
+        r = self.apply_controls(only)
+        if save:
+            self._persist("controls")
+        return r
 
     def _run_ffmpeg(self) -> None:
         dev = self._config.get("device", 0)
@@ -448,7 +493,7 @@ class CameraModule(BaseModule):
                 self.log.warning("ffmpeg exited (rc=%s)", proc.returncode)
                 break
             try:
-                chunk = proc.stdout.read(65536)
+                chunk = proc.stdout.read1(65536)   # don't wait for a full buffer (delayed the picture)
             except Exception:
                 break
             if not chunk:
@@ -468,13 +513,18 @@ class CameraModule(BaseModule):
                     self._prev_jpeg = self._latest_jpeg
                     self._latest_jpeg = frame
                     self._last_frame_time = time.monotonic()
+                    self._frame_seq += 1
+                    self._new_frame.notify_all()
                 frames += 1
                 if frames == 1:
+                    # auto exposure settles in the first seconds – not motion
+                    self._motion_mute_until = time.monotonic() + 3
                     self.log.info("First frame ✓ (%d bytes)", len(frame))
                 self._clip_feed(frame)
                 # motion detection on every frame
                 self._check_motion(frame)
 
+        self._stop_zones()
         self._kill_ffmpeg()
         self._current_rec = None
 
@@ -495,9 +545,30 @@ class CameraModule(BaseModule):
 
     # ── motion detection ───────────────────────────────────────────────────────
 
+    def _stop_zones(self) -> None:
+        det, self._zones = self._zones, None
+        if det:
+            det.stop()
+
+    def _zone_motion(self, changed: int, needed: int) -> None:
+        mot = self._config.get("motion", {})
+        now = time.monotonic()
+        if (mot.get("enabled") and now >= self._motion_mute_until
+                and now - self._motion_last_alert >= mot.get("cooldown", 5)):
+            self._motion_alert(f"{changed}/{needed} cells in zones")
+
     def _check_motion(self, frame: bytes) -> None:
         mot = self._config.get("motion", {})
-        if not mot.get("enabled", False):
+        enabled = mot.get("enabled", False)
+        if enabled and mot.get("zones"):
+            if self._zones is None:
+                self._zones = ZoneDetector(self._zone_motion, lambda: (
+                    self._config.get("motion", {}).get("zones"),
+                    self._config.get("motion", {}).get("sensitivity", 25)), self.log)
+            self._zones.feed(frame, tuple(self._config.get("resolution", [640, 480])))
+            return
+        self._stop_zones()
+        if not enabled:
             return
         with self._lock:
             prev = self._prev_jpeg
@@ -506,7 +577,7 @@ class CameraModule(BaseModule):
 
         now = time.monotonic()
         cooldown = mot.get("cooldown", 5)
-        if now - self._motion_last_alert < cooldown:
+        if now - self._motion_last_alert < cooldown or now < self._motion_mute_until:
             return
 
         # Simple frame diff using raw JPEG byte comparison
@@ -517,26 +588,30 @@ class CameraModule(BaseModule):
         threshold = max(500, int(len(prev) * (1 - sensitivity / 100) * 0.05))
 
         if size_diff > threshold:
-            self._motion_last_alert = now
-            self._motion_count += 1
-            self.log.info("Motion detected! (diff=%d bytes)", size_diff)
-            # auto-snapshot on motion – before the event, so push clients get the picture
-            snap = None
+            self._motion_alert(f"diff={size_diff} bytes")
+
+    def _motion_alert(self, why: str) -> None:
+        mot = self._config.get("motion", {})
+        self._motion_last_alert = time.monotonic()
+        self._motion_count += 1
+        self.log.info("Motion detected! (%s)", why)
+        # auto-snapshot on motion – before the event, so push clients get the picture
+        snap = None
+        try:
+            snap = self.take_snapshot()
+        except Exception as e:
+            self.log.warning("Motion snapshot failed: %s", e)
+        self._bus.emit("camera.motion", {
+            "timestamp": datetime.now().isoformat(),
+            "count":     self._motion_count,
+            "snapshot":  snap,
+            "mode":      self._mode,
+        })
+        if mot.get("record"):
             try:
-                snap = self.take_snapshot()
+                self.save_clip(reason="pohyb")
             except Exception as e:
-                self.log.warning("Motion snapshot failed: %s", e)
-            self._bus.emit("camera.motion", {
-                "timestamp": datetime.now().isoformat(),
-                "count":     self._motion_count,
-                "snapshot":  snap,
-                "mode":      self._mode,
-            })
-            if mot.get("record"):
-                try:
-                    self.save_clip(reason="pohyb")
-                except Exception as e:
-                    self.log.warning("Motion clip failed: %s", e)
+                self.log.warning("Motion clip failed: %s", e)
 
     # ── clips (pre-buffered video) ─────────────────────────────────────────────
 
@@ -1006,6 +1081,8 @@ class CameraModule(BaseModule):
             with self._lock:
                 self._latest_jpeg = None
                 self._last_frame_time = None
+                self._frame_seq += 1
+                self._new_frame.notify_all()     # ends running streams
             self._ring.clear()
             self._aring.clear()
 
@@ -1036,6 +1113,7 @@ class CameraModule(BaseModule):
             "retention_days": self._config.get("retention_days", 7),
             "motion_enabled": self._config.get("motion", {}).get("enabled", False),
             "motion_count":   self._motion_count,
+            "motion_zones":   len(clean_zones(self._config.get("motion", {}).get("zones"))),
             "stream_token":   self._stream_token,
             "has_frame":      self._latest_jpeg is not None,
             "frame_age_s":    round(time.monotonic() - self._last_frame_time, 1)

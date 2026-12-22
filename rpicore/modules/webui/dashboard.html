@@ -267,6 +267,14 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent);width:18px;hei
 /* camera */
 .cam{position:relative;background:#000;border-radius:var(--r-sm);overflow:hidden;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center}
 .cam img{width:100%;height:100%;object-fit:contain;display:block}
+.zn{position:relative;background:#000;border-radius:var(--r-sm);overflow:hidden;touch-action:none;cursor:crosshair;user-select:none;-webkit-user-select:none}
+.zn img{width:100%;display:block;pointer-events:none;-webkit-user-drag:none}
+.zn svg{position:absolute;inset:0;width:100%;height:100%}
+.zn polygon,.zn polyline{stroke-width:2.5;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+.zn .watch{fill:rgba(34,211,165,.28);stroke:#22d3a5}
+.zn .ignore{fill:rgba(243,114,114,.3);stroke:#f37272;stroke-dasharray:7 5}
+.zn-k{width:14px;height:14px;border-radius:4px;border:2px solid #22d3a5;background:rgba(34,211,165,.28)}
+.zn-k.ignore{border:2px dashed #f37272;background:rgba(243,114,114,.3)}
 .cam .cam-msg{position:absolute;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;color:#aab;font-size:14px;text-align:center;padding:16px}
 .mode-sw{display:inline-grid;grid-template-columns:1fr 1fr;background:var(--card2);border-radius:12px;padding:3px;gap:3px}
 .mode-sw button{border:0;background:transparent;color:var(--muted);height:34px;padding:0 14px;border-radius:9px;font:600 14px var(--font);cursor:pointer;display:flex;align-items:center;gap:6px;justify-content:center}
@@ -1179,6 +1187,8 @@ PAGES.camera=async el=>{
     ${hasPerm('config')?card('Detekce pohybu','search',`
       ${tg('mot-en',mot.enabled,'Detekce pohybu','Při pohybu uloží snímek a pošle událost camera.motion.',`saveCfg('camera',{'motion.enabled':this.checked})`)}
       ${tg('mot-rec',mot.record,'Při pohybu uložit videoklip',`Klip začne ${esc(clip.pre_seconds)} s před pohybem. Další pohyb klip prodlouží.`,`saveCfg('camera',{'motion.record':this.checked})`)}
+      <div class="tg"><div class="tg-t"><b>Oblasti detekce</b><span>${znSummary(mot.zones)}</span></div>
+        <button class="btn sm" onclick="znOpen()">${icon('sliders')}Upravit</button></div>
       <div class="tg"><div class="tg-t"><b>Citlivost</b><span>Vyšší = reaguje na menší změny</span></div><b id="mot-sv">${mot.sensitivity||25}</b></div>
       <input type="range" min="5" max="100" value="${mot.sensitivity||25}" oninput="$('#mot-sv').textContent=this.value" onchange="saveCfg('camera',{'motion.sensitivity':+this.value})">
       <div class="fg" style="margin-top:10px">${fld('Prodleva mezi upozorněními (s)',inp('mot-cd',mot.cooldown??5,'type="number" min="1" inputmode="numeric" onchange="saveCfg(\'camera\',{\'motion.cooldown\':+this.value})"'))}
@@ -1221,7 +1231,7 @@ function camCtlCard(ctl){
   const c=ctl.config||{},h=ctl.controls||{};
   const has=k=>!!h[CAM_CTL_KEYS[k]];
   const rng=(k,lbl,hint,v,disabled)=>{const d=h[CAM_CTL_KEYS[k]];return `<div class="tg"><div class="tg-t"><b>${lbl}</b>${hint?`<span>${hint}</span>`:''}</div><b id="ctl-${k}-v">${esc(v)}</b></div>
-    <input type="range" id="ctl-${k}" min="${d.min}" max="${d.max}" step="${d.step||1}" value="${esc(v)}" ${disabled?'disabled':''} oninput="$('#ctl-${k}-v').textContent=this.value" onchange="camCtl('${k}',+this.value)" aria-label="${lbl}">`;};
+    <input type="range" id="ctl-${k}" min="${d.min}" max="${d.max}" step="${d.step||1}" value="${esc(v)}" ${disabled?'disabled':''} oninput="$('#ctl-${k}-v').textContent=this.value;camCtlLive('${k}',+this.value)" onchange="camCtl('${k}',+this.value)" aria-label="${lbl}">`;};
   // Expozice: posuvník je logaritmický (2 – 5000 × 100 µs), lineární by byl u krátkých časů nepoužitelný.
   const ex=h.exposure_time_absolute,exMin=Math.max(ex?.min||1,1),exMax=ex?.max||5000;
   const exPos=v=>Math.round(1000*Math.log(Math.max(v,exMin)/exMin)/Math.log(exMax/exMin));
@@ -1234,7 +1244,7 @@ function camCtlCard(ctl){
     </div><div class="ctl-col">
     ${has('exposure_auto')?tg('ctl-ea',c.exposure_auto,'Automatická expozice','Ruční expozice drží stálý jas (a fps – dlouhá expozice snímky zpomalí).',`camCtl('exposure_auto',this.checked,true)`):''}
     ${ex?`<div class="tg"><div class="tg-t"><b>Expozice</b><span>Delší = světlejší, ale méně fps a rozmazání</span></div><b id="ctl-exposure-v">${camExMs(c.exposure??156)}</b></div>
-      <input type="range" min="0" max="1000" value="${exPos(c.exposure??156)}" ${c.exposure_auto?'disabled':''} oninput="$('#ctl-exposure-v').textContent=camExMs(camExVal(+this.value,${exMin},${exMax}))" onchange="camCtl('exposure',camExVal(+this.value,${exMin},${exMax}))" aria-label="Expozice">`:''}
+      <input type="range" min="0" max="1000" value="${exPos(c.exposure??156)}" ${c.exposure_auto?'disabled':''} oninput="$('#ctl-exposure-v').textContent=camExMs(camExVal(+this.value,${exMin},${exMax}));camCtlLive('exposure',camExVal(+this.value,${exMin},${exMax}))" onchange="camCtl('exposure',camExVal(+this.value,${exMin},${exMax}))" aria-label="Expozice">`:''}
     ${has('contrast')?rng('contrast','Kontrast','',c.contrast??128,false):''}
     </div></div>
     ${has('power_line')?`<div class="fg ctl-pl" style="margin-top:10px">${fld('Frekvence sítě',sel('ctl-pl',[['50','50 Hz (Evropa)'],['60','60 Hz'],['0','Vypnuto']],String(c.power_line??50)).replace('<select ',`<select onchange="camCtl('power_line',+this.value)" `),'Proti blikání pod zářivkami / LED.')}</div>`:''}
@@ -1242,17 +1252,82 @@ function camCtlCard(ctl){
 }
 function camExVal(p,mn,mx){return Math.round(mn*Math.pow(mx/mn,p/1000));}
 function camExMs(v){return (v/10).toFixed(v<100?1:0)+' ms';}
-async function camCtl(k,v,rerender){
-  if(!await saveCfg('camera',{['controls.'+k]:v},null,''))return;
-  const r=await API.call('camera','apply_controls');
-  if(!r.ok)toast(r.error||'Chyba','err');
-  else if(r.result&&!r.result.ok)toast('Kamera nepřijala: '+Object.keys(r.result.errors).join(', '),'err');
-  if(rerender)render();
+// Jedno volání: server hodnotu nejdřív použije v kameře a pak uloží. Při tažení běží vždy jen jeden
+// požadavek a čeká jen nejnovější hodnota, takže se na pomalé lince nic nehromadí.
+const _ctlQ={busy:false,next:null};
+function _ctlPush(v,save,done){
+  const n=_ctlQ.next||(_ctlQ.next={v:{},save:false,done:[]});
+  Object.assign(n.v,v);n.save=n.save||save;if(done)n.done.push(done);_ctlPump();
 }
+async function _ctlPump(){
+  if(_ctlQ.busy||!_ctlQ.next)return;
+  const j=_ctlQ.next;_ctlQ.next=null;_ctlQ.busy=true;
+  const r=await API.call('camera','set_controls',[j.v,j.save]);
+  _ctlQ.busy=false;
+  if(j.save){
+    if(!r.ok)toast(r.error||'Chyba','err');
+    else if(r.result&&!r.result.ok)toast('Kamera nepřijala: '+Object.keys(r.result.errors).join(', '),'err');
+  }
+  j.done.forEach(f=>f(r.ok));
+  _ctlPump();
+}
+function camCtlLive(k,v){_ctlPush({[k]:v},false);}
+function camCtlSet(v){return new Promise(res=>_ctlPush(v,true,res));}
+async function camCtl(k,v,rerender){if(await camCtlSet({[k]:v})&&rerender)render();}
 async function camCtlReset(btn){
-  if(!await saveCfg('camera',{'controls.focus_auto':true,'controls.exposure_auto':true,'controls.brightness':0,'controls.contrast':128,'controls.power_line':50},btn,'Obnoveno'))return;
-  await API.call('camera','apply_controls');render();
+  if(!await camCtlSet({focus_auto:true,exposure_auto:true,brightness:0,contrast:128,power_line:50}))return;
+  done(btn);toast('Obnoveno');render();
 }
+// ── Oblasti detekce: kreslí se prstem/myší přes snímek z kamery, body jsou 0..1 obrazu ──
+const ZN={list:[],mode:'watch',draw:null};
+function znSummary(z){
+  z=z||[];const w=z.filter(x=>x.mode!=='ignore').length,i=z.length-w;
+  return !z.length?'Hlídá se celý obraz':`${w?`<span>Hlídané: ${w}</span>`:'<span>Hlídá se celý obraz</span>'}${i?` · <span>Vynechané: ${i}</span>`:''}`;
+}
+async function znOpen(){
+  const cfg=await API.cfg('camera');
+  if(cfg.ok===false){toast(cfg.error||'Chyba','err');return;}
+  ZN.list=((cfg.motion||{}).zones||[]).filter(z=>z&&Array.isArray(z.points));ZN.mode='watch';ZN.draw=null;
+  const [rw,rh]=cfg.resolution||[640,480];
+  sheet('Oblasti detekce',`<div class="stack" style="gap:12px">
+    <div class="mode-sw" role="group" aria-label="Typ oblasti" style="align-self:flex-start"><button id="zn-m-watch" onclick="znMode('watch')">${icon('eye')}Hlídat</button><button id="zn-m-ignore" onclick="znMode('ignore')">${icon('x')}Nehlídat</button></div>
+    <div class="zn" id="zn" style="aspect-ratio:${+rw}/${+rh}"><img alt="" draggable="false" src="/rpicore/snapshot?t=${Date.now()}" onerror="this.remove();$('#zn-noimg').style.display=''"><svg viewBox="0 0 1 1" preserveAspectRatio="none" id="zn-svg"></svg></div>
+    <div class="note small" id="zn-noimg" style="display:none">Kamera teď nemá obraz, oblasti jdou kreslit i naslepo.</div>
+    <div class="small muted">Vyber typ a obtáhni místo v obraze jedním tahem. Bez hlídané oblasti se hlídá celý obraz kromě vynechaných míst.</div>
+    <div id="zn-list"></div>
+    <div class="btns" style="margin-top:0"><button class="btn pri" onclick="znSave(this)">Uložit</button><button class="btn" onclick="closeSheet()">Zrušit</button></div></div>`);
+  const el=$('#zn');
+  const pt=e=>{const b=el.getBoundingClientRect(),c=v=>Math.min(1,Math.max(0,v));return [c((e.clientX-b.left)/b.width),c((e.clientY-b.top)/b.height)];};
+  el.addEventListener('pointerdown',e=>{if(e.button||ZN.draw)return;e.preventDefault();el.setPointerCapture(e.pointerId);ZN.draw=[pt(e)];znDraw();});
+  el.addEventListener('pointermove',e=>{if(!ZN.draw)return;const p=pt(e),l=ZN.draw[ZN.draw.length-1];if(Math.hypot(p[0]-l[0],p[1]-l[1])>.006){ZN.draw.push(p);znDraw();}});
+  el.addEventListener('pointerup',()=>{const z=znShape(ZN.draw||[]);if(ZN.draw&&ZN.list.length>=20)toast('Maximálně 20 oblastí','err');else if(z)ZN.list.push({mode:ZN.mode,points:z});else if(ZN.draw)toast('Oblast je moc malá, obtáhni ji tahem','err');ZN.draw=null;znDraw();});
+  el.addEventListener('pointercancel',()=>{ZN.draw=null;znDraw();});
+  znMode('watch');znDraw();
+}
+/** tah → mnohoúhelník (Douglas–Peucker); null = příliš malý */
+function znShape(p){
+  let ar=0;for(let i=0;i<p.length;i++){const a=p[i],b=p[(i+1)%p.length];ar+=a[0]*b[1]-b[0]*a[1];}
+  if(p.length<3||Math.abs(ar)/2<.001)return null;
+  const dp=(q,eps)=>{
+    if(q.length<3)return q;
+    const a=q[0],b=q[q.length-1],l=Math.hypot(b[0]-a[0],b[1]-a[1]);let m=0,k=0;
+    for(let i=1;i<q.length-1;i++){const d=l<1e-6?Math.hypot(q[i][0]-a[0],q[i][1]-a[1]):Math.abs((b[0]-a[0])*(a[1]-q[i][1])-(a[0]-q[i][0])*(b[1]-a[1]))/l;if(d>m){m=d;k=i;}}
+    return m>eps?[...dp(q.slice(0,k+1),eps).slice(0,-1),...dp(q.slice(k),eps)]:[a,b];
+  };
+  let eps=.006,o=dp(p,eps);while(o.length>60)o=dp(p,eps*=1.5);
+  return o.length<3?null:o.map(v=>v.map(x=>+x.toFixed(4)));
+}
+function znMode(m){ZN.mode=m;['watch','ignore'].forEach(x=>{const b=$('#zn-m-'+x);if(b){b.classList.toggle('on',x===m);b.setAttribute('aria-pressed',x===m);}});}
+function znDraw(){
+  const s=$('#zn-svg');if(!s)return;
+  const cls=z=>z.mode==='ignore'?'ignore':'watch',pts=p=>p.map(v=>(+v[0])+','+(+v[1])).join(' ');
+  s.innerHTML=[...ZN.list].sort((a,b)=>(a.mode==='ignore')-(b.mode==='ignore')).map(z=>`<polygon class="${cls(z)}" points="${pts(z.points)}"/>`).join('')+(ZN.draw?`<polyline class="${ZN.mode}" points="${pts(ZN.draw)}"/>`:'');
+  if(ZN.draw)return;
+  $('#zn-list').innerHTML=ZN.list.length?`<div class="list">${ZN.list.map((z,i)=>`<div class="li"><span class="zn-k ${cls(z)}"></span><div class="li-main"><div class="li-t"><span>Oblast</span> ${i+1} · <span>${z.mode==='ignore'?'Nehlídat':'Hlídat'}</span></div></div><div class="li-act"><button class="btn sm" onclick="znFlip(${i})">Přepnout</button>${btnI('trash',`znDel(${i})`,'Smazat oblast','sm ghost')}</div></div>`).join('')}</div>`:'<div class="empty">Žádné oblasti, hlídá se celý obraz.</div>';
+}
+function znFlip(i){ZN.list[i].mode=ZN.list[i].mode==='ignore'?'watch':'ignore';znDraw();}
+function znDel(i){ZN.list.splice(i,1);znDraw();}
+async function znSave(btn){if(await saveCfg('camera',{'motion.zones':ZN.list},btn,'Oblasti uloženy')){closeSheet();render();}}
 function camErr(){const i=$('#cam-live'),e=$('#cam-err');if(i)i.style.display='none';if(e)e.style.display='flex';}
 function camReload(){const i=$('#cam-live'),e=$('#cam-err');if(!i)return;e.style.display='none';i.style.display='block';i.src='/rpicore/videostream/mjpeg?t='+Date.now();}
 async function setCamMode(mode){

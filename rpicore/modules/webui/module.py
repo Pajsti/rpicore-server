@@ -161,7 +161,7 @@ _CAMERA_CALL_PERMS = {
     "take_snapshot": "snapshot", "start_recording": "recording",
     "stop_recording": "recording", "is_recording": "recording",
     "save_clip": "recording", "clip_status": "view_stream", "audio_status": "view_stream",
-    "camera_controls": "config", "apply_controls": "config",
+    "camera_controls": "config", "apply_controls": "config", "set_controls": "config",
 }
 
 
@@ -923,8 +923,14 @@ class _H(BaseHTTPRequestHandler):
     def _proxy_camera_stream(self):
         port, tok = self._cam_target()
         try:
-            s = socket.create_connection(("127.0.0.1", port), timeout=5)
+            s = socket.socket()
+            s.settimeout(5)
+            # small buffers on the whole way: a slow line then skips frames instead of lagging
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 96 * 1024)
+            s.connect(("127.0.0.1", port))
         except OSError as e:
+            s.close()
             return self._json({"ok": False, "error": f"Kamera nedostupná: {e}"}, 503)
         try:
             s.sendall(f"GET /stream?token={quote(tok)} HTTP/1.0\r\nHost: localhost\r\n\r\n".encode())

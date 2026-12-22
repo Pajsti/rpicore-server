@@ -75,11 +75,14 @@ card instead. On a narrow screen (one column) nothing is shortened.
 - **Živý obraz**: live picture, *Pryč / Doma* mode (Doma = privacy, no picture), full screen, listen
   (microphone), snapshot, save clip, start/stop recording.
 - **Detekce pohybu**: on/off, save a clip on motion, sensitivity, pause between alerts, seconds kept
-  before and after the motion.
+  before and after the motion. **Oblasti detekce → Upravit** draws zones over the camera picture: pick
+  *Hlídat* (watch) or *Nehlídat* (ignore) and draw around a place in one stroke. Without a *Hlídat* zone the
+  whole picture is watched except the ignored places. With zones the pixels inside them are compared
+  (about 10 % of one Pi Zero core); without zones the cheaper whole-picture check is used.
 - **Zvuk**: camera microphone on/off and its sensitivity.
 - **Obraz** (full width): autofocus or manual focus, auto or manual exposure, brightness, contrast and
   mains frequency (50 Hz in Europe – prevents flicker under LED/fluorescent light). Changes apply to
-  the camera immediately and again every time it starts. **Výchozí** resets them.
+  the camera immediately, already while dragging a slider, and again every time it starts. **Výchozí** resets them.
 - **Soubory**: recordings and snapshots, with download and delete.
 - **Nastavení kamery**: device, stream port, resolution, recording and preview frame rate, segment
   length, auto-delete after N days, folders, continuous recording.
