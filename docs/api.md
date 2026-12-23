@@ -43,9 +43,12 @@ POST /api/call
 → {"ok": true, "result": …}
 ```
 
-The permission needed depends on the module: `fishfeeder` → `feeder`, `googlecast` → `cast`,
-`webui` → `config`, camera methods by method (`get_mode` → `view_stream`, `save_clip` → `recording`, …),
-everything else → `modules`. `GET /api/module/methods?module=<name>` lists a module's methods.
+The permission depends on the method: `fishfeeder` → `feeder`, `googlecast` → `cast`, camera by method
+(`get_mode` → `view_stream`, `save_clip` → `recording`, …), reading and everyday control of the other
+modules → `modules`. Everything that can run a command, publish a port, mount a drive or create an
+account (cron jobs, automation rules and switches, shares, tunnels, the whole `dev` module) needs
+`console`; so does any method missing from the `_CALL_PERMS` table in `webui/module.py`, so add new
+methods there. `GET /api/module/methods?module=<name>` lists a module's methods.
 
 Frequently used methods:
 

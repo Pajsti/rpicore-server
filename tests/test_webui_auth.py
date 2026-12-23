@@ -126,24 +126,48 @@ class AuthTest(unittest.TestCase):
         self.ui.set_password(PW, a)
         self.assertTrue(W._store.valid(a)); self.assertFalse(W._store.valid(b))
 
-    def test_modules_role_cannot_run_root_commands(self):
-        # A custom role with "modules" but not "console" must not reach command execution,
-        # system-account creation or mounting through /api/call.
-        W._acl._data["_meta"]["default_perms"] = ["modules"]
+    def as_role(self, *perms):
+        """Log in from an unknown address whose role has just these rights; returns call(mod, method, *args)."""
+        W._acl._data["_meta"]["default_perms"] = list(perms)
         c, cookie = self.login(X_Forwarded_For=OTHER)
         self.assertEqual(c, 200)
+        return lambda mod, meth, *a: self.code("/api/call", {"module": mod, "method": meth, "args": list(a)},
+                                               X_Forwarded_For=OTHER, Cookie=cookie)
 
-        def call(mod, meth):
-            return self.code("/api/call", {"module": mod, "method": meth, "args": []},
-                             X_Forwarded_For=OTHER, Cookie=cookie)
+    def test_modules_role_cannot_run_root_commands(self):
+        # A custom role with "modules" but not "console" must not reach command execution, system
+        # accounts, mounting, publishing a port or cutting off Tailscale through /api/call.
+        call = self.as_role("modules")
+        for name in ("dev.run_shell dev.run_script dev.start_process dev.set_http_root "
+                     "automation.add_rule automation.toggle_rule automation.add_switch automation.toggle_switch "
+                     "smarthome.add_rule utility.add_job utility.remove_job utility.toggle_job "
+                     "storage.add_smb_user storage.mount storage.apply_smb storage.add_share "
+                     "tunnel.quick_tunnel tunnel.add_route tunnel.cf_create tailscale.disconnect "
+                     "network.generate_vpn_peer network.pihole_set_upstream media.set_soloist_key "
+                     "smarthome.get_config unknown.method utility.brand_new_method").split():
+            self.assertEqual(call(*name.split(".")), 403, f"{name} must need more than modules")
+        for name in ("utility.list_jobs automation.list_rules automation.gpio_write storage.list_mounts "
+                     "smarthome.ha_toggle network.pihole_status tunnel.get_status_info media.play").split():
+            self.assertNotEqual(call(*name.split(".")), 403, f"{name} should stay allowed for modules")
+        self.assertEqual(call(["dev"], {"a": 1}), 403)                   # wrong types fail closed too
 
-        for mod, meth in (("utility", "add_job"), ("utility", "remove_job"), ("utility", "toggle_job"),
-                          ("automation", "add_rule"), ("automation", "toggle_rule"),
-                          ("storage", "add_smb_user"), ("storage", "mount"), ("storage", "apply_smb")):
-            self.assertEqual(call(mod, meth), 403, f"{mod}.{meth} must need console")
-        for mod, meth in (("utility", "list_jobs"), ("automation", "list_rules"),
-                          ("automation", "gpio_write"), ("storage", "list_mounts")):
-            self.assertNotEqual(call(mod, meth), 403, f"{mod}.{meth} should stay allowed for modules")
+    def test_low_roles_cannot_pick_a_file_to_overwrite(self):
+        call = self.as_role("snapshot", "recording", "motion", "feeder")
+        for meth in ("take_snapshot", "start_recording"):
+            self.assertNotEqual(call("camera", meth), 403)
+            self.assertEqual(call("camera", meth, "/etc/passwd"), 403)   # written as root
+        self.assertEqual(call("camera", "get_config"), 403)              # holds the stream token
+        self.assertEqual(call("fishfeeder", "get_config"), 403)
+        self.assertNotEqual(call("camera", "set_mode", "home"), 403)
+
+    def test_call_table_lists_only_real_methods(self):
+        import ast
+        root = Path(W.__file__).resolve().parents[1]
+        for mod, methods in W._CALL_PERMS.items():
+            real = {n.name for f in (root / mod).glob("*.py")
+                    for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))) if isinstance(n, ast.FunctionDef)}
+            self.assertLessEqual(set(methods), real, mod)
+            self.assertLessEqual(set(methods.values()), set(W.ALL_PERMS), mod)
 
 
 if __name__ == "__main__":

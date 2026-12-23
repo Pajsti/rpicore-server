@@ -101,57 +101,73 @@ class BtReceiverStopTest(unittest.TestCase):
 
 class ConnectionCapTest(unittest.TestCase):
     """A flood of slow clients must not run the Pi out of threads / memory (cross-platform)."""
-    def test_flood_is_capped_and_recovers(self):
-        import socket as sk
+    def setUp(self):
         from rpicore.modules.webui import module as W
-        gate = threading.Event()
+        self.gate = gate = threading.Event()
 
         class H(W._H):
             webui = None
             def do_GET(self):
-                gate.wait(10)
+                if self.path == "/slow":
+                    gate.wait(10)
                 self._send(200, "text/plain", b"ok")
             def log_message(self, *a):
                 pass
 
-        srv = W._Server(("127.0.0.1", 0), H)
-        srv.max_connections = 3
-        srv._conn_sem = threading.BoundedSemaphore(3)
-        port = srv.server_port
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        held = []
-        try:
-            for _ in range(3):                       # fill every slot with a request that blocks
-                c = sk.create_connection(("127.0.0.1", port), timeout=5)
-                c.sendall(b"GET /x HTTP/1.1\r\nHost: x\r\n\r\n")
-                held.append(c)
-            time.sleep(0.6)
-            over = sk.create_connection(("127.0.0.1", port), timeout=5)   # no slot left
-            over.sendall(b"GET /x HTTP/1.1\r\nHost: x\r\n\r\n")
-            over.settimeout(5)
-            try:
-                dropped = over.recv(16)
-            except OSError:
-                dropped = b""
-            over.close()
-            self.assertEqual(dropped, b"", "connection over the cap must be dropped, not served")
+        class Srv(W._Server):
+            peers: list = []                         # addresses to pretend for the next connections
+            def get_request(self):
+                s, a = super().get_request()
+                return s, ((self.peers.pop(0), a[1]) if self.peers else a)
+            def handle_error(self, *a):
+                pass
 
-            gate.set()                               # let the three finish → slots freed
-            for c in held:
-                c.settimeout(5)
-                self.assertIn(b"200", c.recv(128))
-            ok = sk.create_connection(("127.0.0.1", port), timeout=5)     # works again
-            ok.sendall(b"GET /x HTTP/1.1\r\nHost: x\r\n\r\n"); ok.settimeout(5)
-            self.assertIn(b"200", ok.recv(128))
-            ok.close()
-        finally:
-            gate.set()
-            for c in held:
-                try:
-                    c.close()
-                except OSError:
-                    pass
-            srv.shutdown(); srv.server_close()
+        self.srv = Srv(("127.0.0.1", 0), H)
+        self.srv.max_connections, self.srv.max_tunnelled = 4, 2
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.held = []
+
+    def tearDown(self):
+        self.gate.set()
+        for c in self.held:
+            c.close()
+        self.srv.shutdown(); self.srv.server_close()
+
+    def get(self, path="/", peer=None, wait=True):
+        import socket as sk
+        if peer:
+            self.srv.peers = [peer]
+        c = sk.create_connection(("127.0.0.1", self.srv.server_port), timeout=5)
+        self.held.append(c)
+        try:
+            c.sendall(f"GET {path} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+            return c.recv(128) if wait else time.sleep(0.2)
+        except OSError:
+            return b""
+
+    def test_flood_is_capped_and_recovers(self):
+        for i in range(4):
+            self.get("/slow", peer=f"192.168.7.{i + 1}", wait=False)
+        self.assertEqual(self.get(peer="192.168.7.9"), b"", "over the cap: dropped, not served")
+        self.gate.set()
+        for c in self.held[:4]:
+            self.assertIn(b"200", c.recv(128))
+        self.assertIn(b"200", self.get(peer="192.168.7.9"))
+
+    def test_flood_through_a_tunnel_leaves_room_for_home(self):
+        for _ in range(2):
+            self.get("/slow", wait=False)            # Funnel and other tunnels connect from loopback
+        self.assertEqual(self.get(), b"", "tunnelled clients have only their share")
+        self.assertIn(b"200", self.get(peer="192.168.7.9"), "LAN / Tailscale must still get in")
+
+    def test_survives_when_no_thread_can_start(self):
+        import socketserver
+        from unittest import mock
+        with mock.patch.object(socketserver.ThreadingMixIn, "process_request",
+                               side_effect=RuntimeError("can't start new thread")):
+            for _ in range(6):
+                self.assertEqual(self.get(), b"")
+        self.assertIn(b"200", self.get(), "the server loop must survive and no slot may leak")
 
 
 if __name__ == "__main__":

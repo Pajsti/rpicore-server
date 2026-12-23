@@ -78,6 +78,7 @@ def _hostname(netloc: str) -> str:
     return (urlparse("//" + netloc.strip()).hostname or "").rstrip(".").lower()
 
 # config keys never sent to the browser
+_LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 _SECRET_KEYS = {"password", "password_hash", "token", "web_password", "secret",
                 "authtoken", "cloudflare_token", "private_key", "stream_token", "api_key"}
 
@@ -199,25 +200,74 @@ ALL_PERMS = [
     "feeder",         # fish feeder (feed now, schedule)
 ]
 
-# /api/call → which permission a module call needs (default: "modules")
-_CALL_PERMS = {"fishfeeder": "feeder", "googlecast": "cast", "webui": "config"}
-_CAMERA_CALL_PERMS = {
-    "get_mode": "view_stream", "get_status_info": "view_stream",
-    "take_snapshot": "snapshot", "start_recording": "recording",
-    "stop_recording": "recording", "is_recording": "recording",
-    "save_clip": "recording", "clip_status": "view_stream", "audio_status": "view_stream",
-    "camera_controls": "config", "apply_controls": "config", "set_controls": "config",
+# /api/call → the right each module method needs. Modules run as root and many of their methods
+# can start a command, publish a port or create an account, so this is an allow-list: whatever
+# is missing here (a new method, the whole dev module) needs "console".
+_CALL_PERMS = {
+    module: {method: perm for perm, methods in rights.items() for method in methods.split()}
+    for module, rights in {
+        "camera": {
+            "view_stream": "get_mode get_status_info clip_status audio_status",
+            "snapshot":    "take_snapshot",
+            "recording":   "start_recording stop_recording is_recording save_clip",
+            "motion":      "set_mode toggle_mode",
+            "config":      "camera_controls apply_controls set_controls",
+        },
+        "fishfeeder": {
+            "feeder": "feed_now stop_feeding test_relay cycle_index times_for next_feed set_schedule "
+                      "set_params get_log get_history get_state get_status_info",
+        },
+        "googlecast": {
+            "cast": "list_devices discover play pause stop_playback set_volume mute quit_app cast_url "
+                    "cast_camera_stream cast_audio cast_radio cast_youtube use_as_speaker "
+                    "get_device_info get_status_info",
+        },
+        "media": {
+            "modules": "play pause stop_playback next_track prev_track seek set_repeat set_random "
+                       "set_volume get_volume bt_set_volume bt_get_volume current_song playback_status "
+                       "current_sink browse play_file play_track play_list queue_add queue_list queue_play "
+                       "queue_remove queue_clear list_playlists load_playlist update_library "
+                       "get_autoplay set_autoplay set_cover remove_cover play_radio list_radio add_radio "
+                       "remove_radio list_audio_cards bt_scan bt_pair bt_connect bt_disconnect bt_status "
+                       "bt_receiver_pair bt_receiver_stop_pairing bt_receiver_set bt_receiver_forget "
+                       "bt_receiver_disconnect bt_receiver_status bt_receiver_now_playing "
+                       "cast_receiver_status cast_receiver_start cast_receiver_stop spotify_engines "
+                       "set_spotify_engine spotify_state spotify_control spotify_queue get_status_info",
+            "config":  "soloist_install set_soloist_key",
+        },
+        "utility": {
+            "modules": "climate_apply get_climate get_climate_history get_stats get_history avg_stats "
+                       "get_throttle_advice list_jobs get_status_info",
+        },
+        "automation": {
+            "modules": "gpio_read gpio_write list_rules list_switches get_status_info",
+        },
+        "smarthome": {
+            "modules": "ha_get_state ha_get_all_states ha_set_state ha_call_service ha_toggle ha_turn_on "
+                       "ha_turn_off mqtt_publish list_rules get_overview get_latest get_history get_status_info",
+        },
+        "storage": {
+            "modules": "list_mounts scan_usb_drives list_block_devices disk_usage list_shares "
+                       "list_smb_users get_status_info",
+        },
+        "network": {
+            "modules": "pihole_enable pihole_disable pihole_status pihole_gravity_update "
+                       "pihole_list_blocked get_dns_status list_vpn_peers get_vpn_status get_status_info",
+            "config":  "pihole_set_upstream pihole_whitelist pihole_blacklist generate_vpn_peer remove_vpn_peer",
+        },
+        "tailscale": {"modules": "get_ip get_hostname is_connected get_status_info"},
+        "tunnel":    {"modules": "list_routes get_status_info"},
+    }.items()
 }
 
-# Methods reachable through /api/call that run a command, create a system account or mount a
-# filesystem, all as root. They need the shell right (console), not just modules — otherwise a
-# custom role with "modules" but without "console" could run root commands through them.
-_CALL_CONSOLE_METHODS = {
-    "utility":    {"add_job", "remove_job", "toggle_job"},
-    "automation": {"add_rule", "remove_rule", "toggle_rule"},
-    "storage":    {"mount", "unmount", "mount_drive", "set_auto_mount",
-                   "add_share", "remove_share", "apply_smb", "add_smb_user", "remove_smb_user"},
-}
+
+def _call_perm(module: str, method: str, has_args: bool) -> str:
+    """The right needed to call module.method through /api/call."""
+    if module == "webui" or method == "get_config":
+        return "config"
+    if has_args and module == "camera" and method in ("take_snapshot", "start_recording"):
+        return "console"             # the argument is a path that gets overwritten, as root
+    return _CALL_PERMS.get(module, {}).get(method, "console")
 
 
 class IPACLManager:
@@ -665,7 +715,7 @@ class _H(BaseHTTPRequestHandler):
         peer = self.client_address[0]
         # Trust X-Forwarded-For only from a local reverse proxy (Caddy, cloudflared).
         # Otherwise anyone could send "X-Forwarded-For: <admin IP>" and skip login.
-        if peer in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        if peer in _LOOPBACK:
             # Proxies append to the header, so only its END is trustworthy – the beginning may
             # have been sent by the client itself.
             for part in reversed(",".join(self.headers.get_all("X-Forwarded-For", [])).split(",")):
@@ -696,7 +746,7 @@ class _H(BaseHTTPRequestHandler):
             return self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin")
         o = urlparse(origin).netloc.lower()
         ok = [self.headers.get("Host", "")]
-        if self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        if self.client_address[0] in _LOOPBACK:
             ok.append(self.headers.get("X-Forwarded-Host", ""))
         return bool(o) and o in [h.strip().lower() for h in ok]
 
@@ -705,7 +755,7 @@ class _H(BaseHTTPRequestHandler):
         ok = False
         tok = self.headers.get(CLI_HEADER, "")
         if tok and self.webui._cli_token and not self.headers.get("X-Forwarded-For"):
-            if self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            if self.client_address[0] in _LOOPBACK:
                 ok = hmac.compare_digest(tok, self.webui._cli_token)
         return ok
 
@@ -931,11 +981,8 @@ class _H(BaseHTTPRequestHandler):
             if not self._require_perm("modules"): return
             return self._json(w._api_module_action(body))
         if p == "/api/call":
-            mod, method = body.get("module", ""), body.get("method", "")
-            perm = (_CAMERA_CALL_PERMS.get(method, "motion") if mod == "camera"
-                    else "config" if mod == "media" and method in ("soloist_install", "set_soloist_key")
-                    else "console" if method in _CALL_CONSOLE_METHODS.get(mod, ())
-                    else _CALL_PERMS.get(mod, "modules"))
+            perm = _call_perm(str(body.get("module", "")), str(body.get("method", "")),
+                              bool(body.get("args") or body.get("kwargs")))
             if not self._require_perm(perm): return
             return self._json(w._api_call(body))
         if p == "/api/shell":
@@ -1217,31 +1264,34 @@ _ALERT_COOLDOWN_S = 600
 class _Server(ThreadingHTTPServer):
     allow_reuse_address = True   # must be set before bind (class attribute)
     daemon_threads = True        # don't block shutdown on open streams
-    max_connections = 40         # at once; a flood of slow clients then can't run the Pi out of RAM
+    # Every connection holds a thread and up to 1 MB of request body, so a flood of slow clients
+    # could run the Pi out of RAM. Funnel and other tunnels connect from loopback and get only a
+    # part of the slots: a flood from the internet then can't lock out the LAN and Tailscale.
+    max_connections = 40
+    max_tunnelled = 24
 
     def __init__(self, *args, **kwargs):
+        self._conns: dict[int, bool] = {}        # id(socket) → came from loopback
+        self._conns_lock = threading.Lock()
         super().__init__(*args, **kwargs)
-        self._conn_sem = threading.BoundedSemaphore(self.max_connections)
 
     def process_request(self, request, client_address):
-        # Each request holds a thread and up to ~1 MB of body buffer; cap how many run together.
-        if not self._conn_sem.acquire(blocking=False):
-            try:
-                self.close_request(request)
-            except OSError:
-                pass
+        tunnelled = client_address[0] in _LOOPBACK
+        with self._conns_lock:
+            full = (len(self._conns) >= self.max_connections
+                    or (tunnelled and sum(self._conns.values()) >= self.max_tunnelled))
+            if not full:
+                self._conns[id(request)] = tunnelled
+        if full:
+            self.close_request(request)
             return
-        try:
-            super().process_request(request, client_address)   # ThreadingMixIn → thread → shutdown_request
-        except BaseException:
-            self._conn_sem.release()
-            raise
+        super().process_request(request, client_address)
 
     def shutdown_request(self, request):
-        try:
-            super().shutdown_request(request)
-        finally:
-            self._conn_sem.release()
+        # socketserver calls this also when the thread could not start, so it must not count twice
+        with self._conns_lock:
+            self._conns.pop(id(request), None)
+        super().shutdown_request(request)
 
     def get_request(self):
         # Out of file descriptors: accept() fails while the socket stays readable, so
@@ -1719,8 +1769,8 @@ class WebuiModule(BaseModule):
 
     def _api_call(self, body):
         mgr    = self._manager
-        module = body.get("module", "")
-        method = body.get("method", "")
+        module = str(body.get("module", ""))
+        method = str(body.get("method", ""))
         args   = body.get("args",   []) or []
         kwargs = body.get("kwargs", {}) or {}
         if not mgr: return {"ok": False, "error": "no manager"}
@@ -1732,7 +1782,8 @@ class WebuiModule(BaseModule):
             return {"ok": False, "error": f"Metoda '{method}' není dostupná"}
         try:
             result = getattr(mod, method)(*args, **kwargs)
-            return {"ok": True, "result": _redact(result) if module == "webui" or method == "get_status_info" else result}
+            secret = module == "webui" or method in ("get_status_info", "get_config")
+            return {"ok": True, "result": _redact(result) if secret else result}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
