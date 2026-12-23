@@ -88,11 +88,11 @@ Fixed commands only – no free shell. Permission: `console`.
 
 | Path | Description |
 |---|---|
-| `GET /rpicore/videostream` | live stream page; `/rpicore/videostream/mjpeg` the MJPEG stream (`view_stream`) |
+| `GET /rpicore/videostream` | live stream page; `/rpicore/videostream/mjpeg` the MJPEG stream (`view_stream`); `?q=low` = about a quarter of the data |
 | `GET /rpicore/snapshot` | the latest snapshot (`view_stream`) |
 | `POST /api/camera/mode` | `{"mode": "home\|away\|toggle"}` (`motion`) |
 | `POST /api/camera/snapshot`, `/api/camera/record/start`, `/record/stop` | snapshot, manual recording |
-| `GET /api/files?folder=<folder>` | file list; `GET /api/files/download?path=…` (`&inline=1` to view), `POST /api/files/delete` (`files`) |
+| `GET /api/files?folder=<folder>` | file list; `GET /api/files/download?path=…` (`&inline=1` to view, `&q=low` sends a recording in lower quality, without `Content-Length` and ending with the bytes `EC 8B "rpicore-end"`), `POST /api/files/delete` (`files`) |
 | `GET /api/media/cover?file=<path>` | the cover of a library song (uploaded or embedded) |
 | `POST /api/wol`, `GET /api/wol/devices` | Wake-on-LAN (`modules`) |
 

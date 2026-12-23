@@ -1,10 +1,10 @@
 """
-Motion detection inside user-drawn zones.
+Motion detection, optionally limited by user-drawn zones.
 
-The size-based check in module.py only knows that *something* in the picture changed. With
-zones we need to know where, so one small ffmpeg decodes a few frames per second to a tiny
-grayscale picture (lowres JPEG decoding, cheap even on a Pi Zero) and the pixels are compared
-here. It runs only while motion detection is on and at least one zone exists.
+One small ffmpeg decodes a few frames per second to a tiny grayscale picture (lowres JPEG
+decoding, about 10 % of one Pi Zero core) and the pixels are compared here. It runs only while
+motion detection is on. Motion is a picture that *keeps* changing: when a light goes on or the
+automatic exposure jumps, two or three checks differ and then the picture is still again.
 
 A zone: {"mode": "watch" | "ignore", "points": [[x, y], ...]} with x, y in 0..1 of the picture.
 No "watch" zone = the whole picture is watched; "ignore" zones are always cut out.
@@ -19,6 +19,7 @@ from typing import Callable
 
 GRID_W = 80
 CHECK_FPS = 4
+CHECKS, HITS = 6, 5        # motion = the picture changed in 5 of the last 6 checks (about a second)
 MAX_ZONES = 20
 MAX_POINTS = 100
 
@@ -61,7 +62,7 @@ def build_mask(zones: list[dict], w: int, h: int) -> list[int]:
 
 
 def changed_cells(cur: bytes, ref: bytes, mask: list[int], sensitivity: float) -> tuple[int, int]:
-    """(changed, needed) – motion when changed >= needed."""
+    """(changed, needed) – the picture changed when changed >= needed."""
     s = max(1.0, min(100.0, float(sensitivity)))
     # brightness shift of the whole picture (auto exposure) is not motion
     shift = sorted(a - b for a, b in zip(cur[::7], ref[::7]))
@@ -77,6 +78,29 @@ def changed_cells(cur: bytes, ref: bytes, mask: list[int], sensitivity: float) -
         if e is not None and abs(cur[i] - e) > limit:
             changed += 1
     return changed, max(3, int(len(mask) * (100 - s) * 0.0003))
+
+
+class MotionRule:
+    """Judges pictures coming one after another, about CHECK_FPS a second."""
+
+    def __init__(self) -> None:
+        self._last: collections.deque = collections.deque(maxlen=2)
+        self._hits: collections.deque = collections.deque(maxlen=CHECKS)
+
+    def reset(self) -> None:
+        self._hits.clear()
+
+    def check(self, cur: bytes, mask: list[int], sensitivity: float) -> tuple[int, int] | None:
+        """(changed, needed) when this picture confirms motion, otherwise None."""
+        result = None
+        # against the picture ~0.5 s ago, so slower movement shows too
+        if mask and len(self._last) == 2:
+            changed, needed = changed_cells(cur, self._last[0], mask, sensitivity)
+            self._hits.append(changed >= needed)
+            if self._hits[-1] and sum(self._hits) >= HITS:
+                result = changed, needed
+        self._last.append(cur)
+        return result
 
 
 class ZoneDetector:
@@ -159,7 +183,7 @@ class ZoneDetector:
             reader.join(timeout=3)
 
     def _compare(self, proc, w: int, h: int) -> None:
-        last: collections.deque = collections.deque(maxlen=2)
+        rule = MotionRule()
         key, mask = None, []
         while True:
             cur = proc.stdout.read(w * h)
@@ -168,12 +192,10 @@ class ZoneDetector:
             raw, sens = self._settings()
             if repr(raw) != key:
                 key, mask = repr(raw), build_mask(clean_zones(raw), w, h)
-            # against the picture ~0.5 s ago, so slower movement shows too
-            if mask and len(last) == 2:
-                changed, needed = changed_cells(cur, last[0], mask, sens)
-                if changed >= needed:
-                    try:
-                        self._on_motion(changed, needed)
-                    except Exception as exc:
-                        self._log.warning("Motion handler failed: %s", exc)
-            last.append(cur)
+                rule.reset()
+            motion = rule.check(cur, mask, sens)
+            if motion:
+                try:
+                    self._on_motion(*motion)
+                except Exception as exc:
+                    self._log.warning("Motion handler failed: %s", exc)

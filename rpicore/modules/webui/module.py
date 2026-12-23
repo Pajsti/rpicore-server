@@ -702,6 +702,7 @@ class _H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
     timeout = 60                 # a client that stops reading / sending doesn't hold a thread forever
     def log_message(self, *a): pass
+    def version_string(self): return "rpicore"       # not the exact Python version
 
     def _cookie(self) -> str:
         raw = self.headers.get("Cookie", "")
@@ -845,7 +846,7 @@ class _H(BaseHTTPRequestHandler):
             return self._send(200, "text/html; charset=utf-8", stream_html)
         if p in ("/rpicore/videostream/mjpeg", "/camera-stream"):
             if not self._require_perm("view_stream"): return
-            return self._proxy_camera_stream()
+            return self._proxy_camera_stream(low=qs.get("q", [""])[0] == "low")
         if p == "/rpicore/audio":
             if not self._require_perm("view_stream"): return
             return self._stream_audio()
@@ -886,7 +887,8 @@ class _H(BaseHTTPRequestHandler):
         if p == "/api/files/download":
             if not self._require_perm("files"): return
             return self.webui._api_download_file(self, qs.get("path", [""])[0],
-                                                 inline=qs.get("inline", ["0"])[0] == "1")
+                                                 inline=qs.get("inline", ["0"])[0] == "1",
+                                                 low=qs.get("q", [""])[0] == "low")
         if p == "/api/media/cover":     # obal písničky: nahraný, nebo vložený v souboru
             if not self._require_perm("modules"): return
             f = qs.get("file", [""])[0]
@@ -924,12 +926,14 @@ class _H(BaseHTTPRequestHandler):
         p = posixpath.normpath(urlparse(self.path).path) or "/"
         if p.startswith("//"):
             p = "/" + p.lstrip("/")
-        if not self._same_origin():
-            return self._json({"ok": False, "error": "Požadavek z cizí stránky odmítnut"}, 403)
+        foreign = not self._same_origin()
         try:
-            body = self._read_json()
+            body = self._read_json()      # read even when refusing, or the browser may see a reset instead of 403
         except (ValueError, RecursionError):
-            return self._json({"ok": False, "error": "invalid JSON"}, 400)
+            if not foreign:
+                return self._json({"ok": False, "error": "invalid JSON"}, 400)
+        if foreign:
+            return self._json({"ok": False, "error": "Požadavek z cizí stránky odmítnut"}, 403)
 
         # Public
         if p == "/api/login":
@@ -1064,20 +1068,21 @@ class _H(BaseHTTPRequestHandler):
             return cam._config.get("stream_port", 8080), getattr(cam, "_stream_token", "")
         return 8080, ""
 
-    def _proxy_camera_stream(self):
+    def _proxy_camera_stream(self, low: bool = False):
         port, tok = self._cam_target()
         try:
             s = socket.socket()
             s.settimeout(5)
             # small buffers on the whole way: a slow line then skips frames instead of lagging
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
-            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 96 * 1024)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, (16 if low else 64) * 1024)
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, (24 if low else 96) * 1024)
             s.connect(("127.0.0.1", port))
         except OSError as e:
             s.close()
             return self._json({"ok": False, "error": f"Kamera nedostupná: {e}"}, 503)
         try:
-            s.sendall(f"GET /stream?token={quote(tok)} HTTP/1.0\r\nHost: localhost\r\n\r\n".encode())
+            s.sendall(f"GET /stream?token={quote(tok)}{'&q=low' if low else ''} HTTP/1.0\r\n"
+                      "Host: localhost\r\n\r\n".encode())
             buf = b""
             while b"\r\n\r\n" not in buf and len(buf) < 8192:
                 chunk = s.recv(1024)
@@ -2013,7 +2018,7 @@ class WebuiModule(BaseModule):
         return {"files": files, "folder": str(base), "count": len(entries),
                 "total_str": self._fmt_size(total)}
 
-    def _api_download_file(self, handler, filepath: str, inline: bool = False):
+    def _api_download_file(self, handler, filepath: str, inline: bool = False, low: bool = False):
         p = self._allowed_file(filepath)
         if p is None:
             return handler._json({"ok": False, "error": "Přístup odepřen"}, 403)
@@ -2021,23 +2026,43 @@ class WebuiModule(BaseModule):
             return handler._json({"ok": False, "error": "Soubor nenalezen"}, 404)
         mime, _ = mimetypes.guess_type(str(p))
         size = p.stat().st_size
+        pieces = first = None
+        if low and p.suffix.lower() == ".mkv":       # lower quality for phones on mobile data
+            from rpicore.modules.camera.saver import low_clip
+            pieces = low_clip(p)
+            try:
+                first = next(pieces, None)
+            except TimeoutError:
+                return handler._json({"ok": False, "error": "Právě se připravuje jiný záznam"}, 503)
+            except OSError as e:                     # no ffmpeg → the original
+                self.log.warning("Lower quality isn't available: %s", e)
         try:
             handler.send_response(200)
             handler.send_header("Content-Type", mime or "application/octet-stream")
-            handler.send_header("Content-Length", str(size))
+            if not first:
+                handler.send_header("Content-Length", str(size))
             disp = "inline" if inline else "attachment"
             ascii_name = p.name.encode("ascii", "replace").decode().replace('"', "")
             handler.send_header("Content-Disposition",
                                 f"{disp}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(p.name)}")
             handler.end_headers()
+            if first:                         # the size isn't known ahead; saver.CLIP_END marks the end
+                handler.connection.settimeout(20)
+                handler.wfile.write(first)
+                for chunk in pieces:
+                    handler.wfile.write(chunk)
+                return
             with open(p, "rb") as f:          # stream — recordings can be hundreds of MB
                 while True:
                     chunk = f.read(256 * 1024)
                     if not chunk:
                         break
                     handler.wfile.write(chunk)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
+        finally:
+            if pieces:
+                pieces.close()                # ends ffmpeg when the phone stopped listening
 
     def _api_delete_file(self, filepath: str) -> dict:
         p = self._allowed_file(filepath)

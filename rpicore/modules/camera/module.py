@@ -30,6 +30,7 @@ Config (config.yaml):
 from __future__ import annotations
 
 import collections
+import contextlib
 import hmac
 import json
 import os
@@ -47,6 +48,7 @@ from socketserver import ThreadingMixIn
 from typing import Any
 
 from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge
+from rpicore.modules.camera.saver import LowStream
 from rpicore.modules.camera.zones import ZoneDetector, clean_zones
 
 DEFAULTS: dict[str, Any] = {
@@ -120,6 +122,7 @@ class _Handler(BaseHTTPRequestHandler):
     cam: "CameraModule" = None
 
     def log_message(self, *a): pass
+    def version_string(self): return "rpicore"
 
     def do_GET(self):
         from urllib.parse import urlparse, parse_qs
@@ -145,29 +148,31 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
+            low = qs.get("q", [""])[0] == "low"          # phones on mobile data
             delay = 1 / max(self.cam._config.get("preview_fps", 5), 1)
             # Small send buffer: on a slow line old frames must not pile up in it (that showed
             # as seconds of lag, e.g. after changing the exposure). Frames are skipped instead.
-            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, STREAM_BUF)
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, STREAM_BUF // 4 if low else STREAM_BUF)
             seq, due = -1, 0.0
             try:
-                while self.cam._mode != "home" and not self.cam._stop_event.is_set():
-                    wait = due - time.monotonic()
-                    if wait > 0:
-                        time.sleep(wait)
-                    # only new frames – the camera is often slower than preview_fps;
-                    # after 5 s without one the last frame is repeated as a keep-alive
-                    with self.cam._new_frame:
-                        self.cam._new_frame.wait_for(lambda: self.cam._frame_seq != seq, timeout=5)
-                        frame, seq = self.cam._latest_jpeg, self.cam._frame_seq
-                    # a bit under the period, so a camera running at exactly preview_fps isn't halved
-                    due = time.monotonic() + delay * 0.8
-                    if frame:
-                        self.wfile.write(
-                            b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
-                            + frame + b"\r\n"
-                        )
-                        self.wfile.flush()
+                with self.cam._low.watch() if low else contextlib.nullcontext(self.cam) as src:
+                    while self.cam._mode != "home" and not self.cam._stop_event.is_set():
+                        wait = due - time.monotonic()
+                        if wait > 0:
+                            time.sleep(wait)
+                        # only new frames – the camera is often slower than preview_fps;
+                        # after 5 s without one the last frame is repeated as a keep-alive
+                        with src._new_frame:
+                            src._new_frame.wait_for(lambda: src._frame_seq != seq, timeout=5)
+                            frame, seq = src._latest_jpeg, src._frame_seq
+                        # a bit under the period, so a camera running at exactly preview_fps isn't halved
+                        due = time.monotonic() + delay * 0.8
+                        if frame:
+                            self.wfile.write(
+                                b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+                                + frame + b"\r\n"
+                            )
+                            self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
@@ -213,7 +218,6 @@ class CameraModule(BaseModule):
         self._frame_seq: int                = 0
         self._proc_lock                     = threading.Lock()
         self._latest_jpeg: bytes | None     = None
-        self._prev_jpeg: bytes | None       = None
         self._last_frame_time: float | None = None
         self._ffmpeg_proc                   = None
         self._stalls: int                   = 0      # restarts in a row because of no picture
@@ -229,6 +233,7 @@ class CameraModule(BaseModule):
         self._motion_count: int             = 0
         self._motion_mute_until: float      = 0.0    # after changing the image controls
         self._zones: ZoneDetector | None    = None
+        self._low                           = LowStream(self.log)
         self._ctl_lock                      = threading.Lock()
         self._ctl_ranges: dict              = {}     # controls the camera has (name -> min/max)
         self._ring: collections.deque       = collections.deque()   # (t, jpeg)
@@ -529,7 +534,6 @@ class CameraModule(BaseModule):
                 frame = buf[s:e+2]
                 buf = buf[e+2:]
                 with self._lock:
-                    self._prev_jpeg = self._latest_jpeg
                     self._latest_jpeg = frame
                     self._last_frame_time = time.monotonic()
                     self._frame_seq += 1
@@ -542,6 +546,7 @@ class CameraModule(BaseModule):
                     self._motion_mute_until = time.monotonic() + 3
                     self.log.info("First frame ✓ (%d bytes)", len(frame))
                 self._clip_feed(frame)
+                self._low.feed(frame)
                 # motion detection on every frame
                 self._check_motion(frame)
                 last = time.monotonic()
@@ -578,40 +583,17 @@ class CameraModule(BaseModule):
         now = time.monotonic()
         if (mot.get("enabled") and now >= self._motion_mute_until
                 and now - self._motion_last_alert >= mot.get("cooldown", 5)):
-            self._motion_alert(f"{changed}/{needed} cells in zones")
+            self._motion_alert(f"{changed}/{needed} cells")
 
     def _check_motion(self, frame: bytes) -> None:
-        mot = self._config.get("motion", {})
-        enabled = mot.get("enabled", False)
-        if enabled and mot.get("zones"):
-            if self._zones is None:
-                self._zones = ZoneDetector(self._zone_motion, lambda: (
-                    self._config.get("motion", {}).get("zones"),
-                    self._config.get("motion", {}).get("sensitivity", 25)), self.log)
-            self._zones.feed(frame, tuple(self._config.get("resolution", [640, 480])))
+        if not self._config.get("motion", {}).get("enabled", False):
+            self._stop_zones()
             return
-        self._stop_zones()
-        if not enabled:
-            return
-        with self._lock:
-            prev = self._prev_jpeg
-        if prev is None or prev == frame:
-            return
-
-        now = time.monotonic()
-        cooldown = mot.get("cooldown", 5)
-        if now - self._motion_last_alert < cooldown or now < self._motion_mute_until:
-            return
-
-        # Simple frame diff using raw JPEG byte comparison
-        # Not pixel-perfect but very fast, no OpenCV needed
-        # Compares JPEG size difference as proxy for scene change
-        sensitivity = mot.get("sensitivity", 25)
-        size_diff = abs(len(frame) - len(prev))
-        threshold = max(500, int(len(prev) * (1 - sensitivity / 100) * 0.05))
-
-        if size_diff > threshold:
-            self._motion_alert(f"diff={size_diff} bytes")
+        if self._zones is None:
+            self._zones = ZoneDetector(self._zone_motion, lambda: (
+                self._config.get("motion", {}).get("zones"),
+                self._config.get("motion", {}).get("sensitivity", 25)), self.log)
+        self._zones.feed(frame, tuple(self._config.get("resolution", [640, 480])))
 
     def _motion_alert(self, why: str) -> None:
         mot = self._config.get("motion", {})
