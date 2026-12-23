@@ -209,6 +209,16 @@ _CAMERA_CALL_PERMS = {
     "camera_controls": "config", "apply_controls": "config", "set_controls": "config",
 }
 
+# Methods reachable through /api/call that run a command, create a system account or mount a
+# filesystem, all as root. They need the shell right (console), not just modules — otherwise a
+# custom role with "modules" but without "console" could run root commands through them.
+_CALL_CONSOLE_METHODS = {
+    "utility":    {"add_job", "remove_job", "toggle_job"},
+    "automation": {"add_rule", "remove_rule", "toggle_rule"},
+    "storage":    {"mount", "unmount", "mount_drive", "set_auto_mount",
+                   "add_share", "remove_share", "apply_smb", "add_smb_user", "remove_smb_user"},
+}
+
 
 class IPACLManager:
     """
@@ -868,7 +878,7 @@ class _H(BaseHTTPRequestHandler):
             return self._json({"ok": False, "error": "Požadavek z cizí stránky odmítnut"}, 403)
         try:
             body = self._read_json()
-        except ValueError:
+        except (ValueError, RecursionError):
             return self._json({"ok": False, "error": "invalid JSON"}, 400)
 
         # Public
@@ -924,6 +934,7 @@ class _H(BaseHTTPRequestHandler):
             mod, method = body.get("module", ""), body.get("method", "")
             perm = (_CAMERA_CALL_PERMS.get(method, "motion") if mod == "camera"
                     else "config" if mod == "media" and method in ("soloist_install", "set_soloist_key")
+                    else "console" if method in _CALL_CONSOLE_METHODS.get(mod, ())
                     else _CALL_PERMS.get(mod, "modules"))
             if not self._require_perm(perm): return
             return self._json(w._api_call(body))
@@ -931,7 +942,8 @@ class _H(BaseHTTPRequestHandler):
             if not self._require_perm("console"): return
             return self._json(w._api_shell(body))
         if p == "/api/server":
-            if not self._require_perm("modules"): return
+            # restart / shut down the whole service → same right as the shell, not just modules
+            if not self._require_perm("console"): return
             return self._json(w._api_server_action(body))
         if p == "/api/system":
             # Fixed system actions (reboot/poweroff, fan, mytail) without a generic shell –
@@ -1205,6 +1217,31 @@ _ALERT_COOLDOWN_S = 600
 class _Server(ThreadingHTTPServer):
     allow_reuse_address = True   # must be set before bind (class attribute)
     daemon_threads = True        # don't block shutdown on open streams
+    max_connections = 40         # at once; a flood of slow clients then can't run the Pi out of RAM
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._conn_sem = threading.BoundedSemaphore(self.max_connections)
+
+    def process_request(self, request, client_address):
+        # Each request holds a thread and up to ~1 MB of body buffer; cap how many run together.
+        if not self._conn_sem.acquire(blocking=False):
+            try:
+                self.close_request(request)
+            except OSError:
+                pass
+            return
+        try:
+            super().process_request(request, client_address)   # ThreadingMixIn → thread → shutdown_request
+        except BaseException:
+            self._conn_sem.release()
+            raise
+
+    def shutdown_request(self, request):
+        try:
+            super().shutdown_request(request)
+        finally:
+            self._conn_sem.release()
 
     def get_request(self):
         # Out of file descriptors: accept() fails while the socket stays readable, so

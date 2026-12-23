@@ -126,6 +126,25 @@ class AuthTest(unittest.TestCase):
         self.ui.set_password(PW, a)
         self.assertTrue(W._store.valid(a)); self.assertFalse(W._store.valid(b))
 
+    def test_modules_role_cannot_run_root_commands(self):
+        # A custom role with "modules" but not "console" must not reach command execution,
+        # system-account creation or mounting through /api/call.
+        W._acl._data["_meta"]["default_perms"] = ["modules"]
+        c, cookie = self.login(X_Forwarded_For=OTHER)
+        self.assertEqual(c, 200)
+
+        def call(mod, meth):
+            return self.code("/api/call", {"module": mod, "method": meth, "args": []},
+                             X_Forwarded_For=OTHER, Cookie=cookie)
+
+        for mod, meth in (("utility", "add_job"), ("utility", "remove_job"), ("utility", "toggle_job"),
+                          ("automation", "add_rule"), ("automation", "toggle_rule"),
+                          ("storage", "add_smb_user"), ("storage", "mount"), ("storage", "apply_smb")):
+            self.assertEqual(call(mod, meth), 403, f"{mod}.{meth} must need console")
+        for mod, meth in (("utility", "list_jobs"), ("automation", "list_rules"),
+                          ("automation", "gpio_write"), ("storage", "list_mounts")):
+            self.assertNotEqual(call(mod, meth), 403, f"{mod}.{meth} should stay allowed for modules")
+
 
 if __name__ == "__main__":
     unittest.main()

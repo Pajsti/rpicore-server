@@ -99,5 +99,60 @@ class BtReceiverStopTest(unittest.TestCase):
         m._rx_start_agent(); self.assertIsNone(m._rx_agent)      # no new agent while stopping
 
 
+class ConnectionCapTest(unittest.TestCase):
+    """A flood of slow clients must not run the Pi out of threads / memory (cross-platform)."""
+    def test_flood_is_capped_and_recovers(self):
+        import socket as sk
+        from rpicore.modules.webui import module as W
+        gate = threading.Event()
+
+        class H(W._H):
+            webui = None
+            def do_GET(self):
+                gate.wait(10)
+                self._send(200, "text/plain", b"ok")
+            def log_message(self, *a):
+                pass
+
+        srv = W._Server(("127.0.0.1", 0), H)
+        srv.max_connections = 3
+        srv._conn_sem = threading.BoundedSemaphore(3)
+        port = srv.server_port
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        held = []
+        try:
+            for _ in range(3):                       # fill every slot with a request that blocks
+                c = sk.create_connection(("127.0.0.1", port), timeout=5)
+                c.sendall(b"GET /x HTTP/1.1\r\nHost: x\r\n\r\n")
+                held.append(c)
+            time.sleep(0.6)
+            over = sk.create_connection(("127.0.0.1", port), timeout=5)   # no slot left
+            over.sendall(b"GET /x HTTP/1.1\r\nHost: x\r\n\r\n")
+            over.settimeout(5)
+            try:
+                dropped = over.recv(16)
+            except OSError:
+                dropped = b""
+            over.close()
+            self.assertEqual(dropped, b"", "connection over the cap must be dropped, not served")
+
+            gate.set()                               # let the three finish → slots freed
+            for c in held:
+                c.settimeout(5)
+                self.assertIn(b"200", c.recv(128))
+            ok = sk.create_connection(("127.0.0.1", port), timeout=5)     # works again
+            ok.sendall(b"GET /x HTTP/1.1\r\nHost: x\r\n\r\n"); ok.settimeout(5)
+            self.assertIn(b"200", ok.recv(128))
+            ok.close()
+        finally:
+            gate.set()
+            for c in held:
+                try:
+                    c.close()
+                except OSError:
+                    pass
+            srv.shutdown(); srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()
