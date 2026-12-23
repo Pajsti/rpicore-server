@@ -1333,7 +1333,8 @@ class WebuiModule(BaseModule):
                      lambda d: setattr(self, "_manager", d.get("manager")))
         # S-1 push událostí
         self._ev_lock  = threading.Lock()
-        self._ev_id    = 0
+        # Od času, ne od 0: po restartu by se čísla opakovala a appka by nové události zahodila jako duplicity.
+        self._ev_id    = int(time.time() * 1000)
         self._ev_ring: list[tuple[int, str, str]] = []
         self._ev_subs: set[queue.Queue] = set()
         self._ev_alert_at: dict[str, float] = {}
@@ -1439,7 +1440,7 @@ class WebuiModule(BaseModule):
             self._ev_subs.discard(q)
 
     def _events_since(self, since: int | None) -> list[tuple[int, str, str]]:
-        """Zmeškané události po `since`. Vyšší `since` než aktuální ID = server se restartoval → nic."""
+        """Zmeškané události po `since`, i když se server mezitím restartoval (ID jen rostou)."""
         if since is None:
             return []
         with self._ev_lock:
