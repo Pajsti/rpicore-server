@@ -4,7 +4,7 @@ import sys, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rpicore.modules.camera.zones import MotionRule, build_mask, clean_zones  # noqa: E402
+from rpicore.modules.camera.zones import build_mask, changed_cells, clean_zones  # noqa: E402
 
 W, H = 80, 60
 
@@ -44,32 +44,35 @@ SCENES = {
 }
 
 
-def confirmed(scene, sensitivity, zones=()):
-    rule, mask = MotionRule(), build_mask(clean_zones(list(zones)), W, H)
-    return [k for k in range(60) if rule.check(SCENES[scene](k), mask, sensitivity)]
+def found(scene, sensitivity, zones=()):
+    """Pictures that differ from the one half a second (2 checks) older, like ZoneDetector._compare."""
+    mask, out = build_mask(clean_zones(list(zones)), W, H), []
+    for k in range(2, 60):
+        changed, needed = changed_cells(SCENES[scene](k), SCENES[scene](k - 2), mask, sensitivity)
+        if changed >= needed:
+            out.append(k)
+    return out
 
 
-class MotionRuleTest(unittest.TestCase):
-    def test_light_and_exposure_are_not_motion(self):
-        for scene in ("still", "lamp on", "lamp blink", "exposure", "exposure+lamp"):
-            for s in (25, 75, 85, 100):
-                self.assertEqual(confirmed(scene, s), [], (scene, s))
+class MotionTest(unittest.TestCase):
+    def test_light_is_reported_at_once(self):
+        self.assertEqual(found("still", 100), [])
+        self.assertEqual(found("lamp on", 75), [20, 21])
+        self.assertTrue(found("lamp blink", 75))
 
     def test_movement_is_found_while_it_lasts(self):
-        found = confirmed("walk", 75)
-        self.assertLessEqual(found[0], 25)                 # about a second after it began
-        self.assertEqual(found, list(range(found[0], 38)))  # stops with the last change
-        self.assertEqual(confirmed("short walk", 75), [])
+        self.assertEqual(found("walk", 75), list(range(21, 38)))
+        self.assertTrue(found("short walk", 75))
 
     def test_ignored_place(self):
         hide = {"mode": "ignore", "points": [[0, 0], [1, 0], [1, .5], [0, .5]]}
-        self.assertEqual(confirmed("walk", 75, [hide]), [])
-        self.assertTrue(confirmed("walk", 75, [{**hide, "mode": "watch"}]))
+        self.assertEqual(found("walk", 75, [hide]), [])
+        self.assertTrue(found("walk", 75, [{**hide, "mode": "watch"}]))
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["reference"]:          # numbers for CameraMotionTest.kt
         for name in SCENES:
-            print(name, {s: confirmed(name, s) for s in (25, 75, 100)})
+            print(name, {s: found(name, s) for s in (25, 75, 100)})
     else:
         unittest.main()

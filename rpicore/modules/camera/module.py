@@ -218,6 +218,7 @@ class CameraModule(BaseModule):
         self._frame_seq: int                = 0
         self._proc_lock                     = threading.Lock()
         self._latest_jpeg: bytes | None     = None
+        self._prev_jpeg: bytes | None       = None
         self._last_frame_time: float | None = None
         self._ffmpeg_proc                   = None
         self._stalls: int                   = 0      # restarts in a row because of no picture
@@ -534,6 +535,7 @@ class CameraModule(BaseModule):
                 frame = buf[s:e+2]
                 buf = buf[e+2:]
                 with self._lock:
+                    self._prev_jpeg = self._latest_jpeg
                     self._latest_jpeg = frame
                     self._last_frame_time = time.monotonic()
                     self._frame_seq += 1
@@ -583,17 +585,40 @@ class CameraModule(BaseModule):
         now = time.monotonic()
         if (mot.get("enabled") and now >= self._motion_mute_until
                 and now - self._motion_last_alert >= mot.get("cooldown", 5)):
-            self._motion_alert(f"{changed}/{needed} cells")
+            self._motion_alert(f"{changed}/{needed} cells in zones")
 
     def _check_motion(self, frame: bytes) -> None:
-        if not self._config.get("motion", {}).get("enabled", False):
-            self._stop_zones()
+        mot = self._config.get("motion", {})
+        enabled = mot.get("enabled", False)
+        if enabled and mot.get("zones"):
+            if self._zones is None:
+                self._zones = ZoneDetector(self._zone_motion, lambda: (
+                    self._config.get("motion", {}).get("zones"),
+                    self._config.get("motion", {}).get("sensitivity", 25)), self.log)
+            self._zones.feed(frame, tuple(self._config.get("resolution", [640, 480])))
             return
-        if self._zones is None:
-            self._zones = ZoneDetector(self._zone_motion, lambda: (
-                self._config.get("motion", {}).get("zones"),
-                self._config.get("motion", {}).get("sensitivity", 25)), self.log)
-        self._zones.feed(frame, tuple(self._config.get("resolution", [640, 480])))
+        self._stop_zones()
+        if not enabled:
+            return
+        with self._lock:
+            prev = self._prev_jpeg
+        if prev is None or prev == frame:
+            return
+
+        now = time.monotonic()
+        cooldown = mot.get("cooldown", 5)
+        if now - self._motion_last_alert < cooldown or now < self._motion_mute_until:
+            return
+
+        # Simple frame diff using raw JPEG byte comparison
+        # Not pixel-perfect but very fast, no OpenCV needed
+        # Compares JPEG size difference as proxy for scene change
+        sensitivity = mot.get("sensitivity", 25)
+        size_diff = abs(len(frame) - len(prev))
+        threshold = max(500, int(len(prev) * (1 - sensitivity / 100) * 0.05))
+
+        if size_diff > threshold:
+            self._motion_alert(f"diff={size_diff} bytes")
 
     def _motion_alert(self, why: str) -> None:
         mot = self._config.get("motion", {})

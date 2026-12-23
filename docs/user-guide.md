@@ -77,9 +77,8 @@ card instead. On a narrow screen (one column) nothing is shortened.
 - **Detekce pohybu**: on/off, save a clip on motion, sensitivity, pause between alerts, seconds kept
   before and after the motion. **Oblasti detekce → Upravit** draws zones over the camera picture: pick
   *Hlídat* (watch) or *Nehlídat* (ignore) and draw around a place in one stroke. Without a *Hlídat* zone the
-  whole picture is watched except the ignored places. Motion is a picture that keeps changing for about
-  a second, so switching a light on or a jump of the automatic exposure is not reported; something that
-  passes faster than that isn't either. Watching takes about 10 % of one Pi Zero core.
+  whole picture is watched except the ignored places. With zones the pixels inside them are compared
+  (about 10 % of one Pi Zero core); without zones the cheaper whole-picture check is used.
 - **Zvuk**: camera microphone on/off and its sensitivity.
 - **Obraz** (full width): autofocus or manual focus, auto or manual exposure, brightness, contrast and
   mains frequency (50 Hz in Europe – prevents flicker under LED/fluorescent light). Changes apply to
