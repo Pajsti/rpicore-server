@@ -1,5 +1,5 @@
 """Who gets into the dashboard. Run: python -m unittest discover tests"""
-import json, os, sys, tempfile, threading, unittest, urllib.error, urllib.request
+import json, os, re, shutil, subprocess, sys, tempfile, threading, unittest, urllib.error, urllib.request
 from pathlib import Path
 
 _HOME = tempfile.TemporaryDirectory()
@@ -159,6 +159,29 @@ class AuthTest(unittest.TestCase):
         self.assertEqual(call("camera", "get_config"), 403)              # holds the stream token
         self.assertEqual(call("fishfeeder", "get_config"), 403)
         self.assertNotEqual(call("camera", "set_mode", "home"), 403)
+
+    def test_wol_list_needs_modules(self):
+        # names and MAC addresses of home devices are not for a login that may only feed the fish
+        for perms, want in ((("feeder",), 403), (("modules",), 200)):
+            self.as_role(*perms)
+            cookie = self.login(X_Forwarded_For=OTHER)[1]
+            self.assertEqual(self.code("/api/wol/devices", X_Forwarded_For=OTHER, Cookie=cookie), want, perms)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_login_never_leaves_for_another_site(self):
+        js = re.search(r"let dest=.*?(?=\n\s*location\.href=dest)", W._LOGIN_HTML, re.S).group(0)
+        cases = {"": "/rpicore", "/rpicore/camera?a=1": "/rpicore/camera?a=1", "https:evil.example/x": "/evil.example/x"}
+        cases.update(dict.fromkeys(("//evil.example", "/%09/evil.example", "/%0A/evil.example", "/%0D%5Cevil.example",
+                                    "%09//evil.example", "/%5Cevil.example", "https://evil.example",
+                                    "javascript:alert(1)", "data:text/html,x", "https://pi.example:8443@evil.example",
+                                    "http://pi.example:8443/", "//["), "/rpicore"))
+        script = ("const out=[];for(const q of " + json.dumps(list(cases)) + "){const location={origin:'https://pi.example:8443',"
+                  "search:'?next='+q};" + js + "\nconst u=new URL(dest,location.origin);out.push(u.origin+u.pathname+u.search);}"
+                  "console.log(JSON.stringify(out))")
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for (q, want), got in zip(cases.items(), json.loads(r.stdout)):
+            self.assertEqual(got, "https://pi.example:8443" + want, q)
 
     def test_call_table_lists_only_real_methods(self):
         import ast

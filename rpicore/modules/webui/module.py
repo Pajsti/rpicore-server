@@ -591,8 +591,10 @@ document.getElementById('f').addEventListener('submit',async e=>{
       body:JSON.stringify({password:document.getElementById('pw').value,remember:document.getElementById('rem').checked})});
     const d=await r.json();
     if(d.ok){
-      let dest=new URLSearchParams(location.search).get('next')||'/rpicore';
-      if(!/^\\/(?![\\/\\\\])/.test(dest)) dest='/rpicore';
+      // compare the parsed address: browsers drop tabs and newlines, so "/<tab>/evil.example" is another site
+      let dest='/rpicore';
+      try{const u=new URL(new URLSearchParams(location.search).get('next')||dest,location.origin);
+        if(u.origin===location.origin) dest=u.href;}catch(x){}
       location.href=dest; return;
     }
     err.textContent=d.error==='locked'?'Příliš mnoho pokusů — zkus to za minutu.':'Špatné heslo';
@@ -913,6 +915,7 @@ class _H(BaseHTTPRequestHandler):
             if not self._require_perm("modules"): return
             return self._json(self.webui._api_module_methods(qs.get("module", [""])[0]))
         if p == "/api/wol/devices":
+            if not self._require_perm("modules"): return
             return self._json(self.webui._api_wol_devices())
         if p == "/api/acl":
             if not self._require_perm("config"): return
