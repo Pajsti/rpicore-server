@@ -143,5 +143,8 @@ modules, configuration, files, recording, snapshots, motion, Cast, feeder.
 open the page (LAN IP, hostname or Tailscale IP). Pi-hole's own certificate is issued for `pi.hole`, so
 the browser warns once about HTTPS – confirm it.
 
+From the internet the page is at `https://<name>.<tailnet>.ts.net` when the gateway is on. It asks for the
+RPIcore password first – see [operations](operations.md#opening-the-dashboard-to-the-internet-tailscale-funnel-tunnels).
+
 The page is regenerated on start when it is an older RPIcore version, or on demand with **Systém ›
 Přegenerovat portál**. A page you wrote yourself is never overwritten.

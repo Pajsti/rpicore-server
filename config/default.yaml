@@ -237,3 +237,4 @@ modules:
     host: "0.0.0.0"
     port: 8888
     title: rpicore
+    gateway: false          # start page, Pi-hole and WLED for the internet behind one login (mytail funnel on)

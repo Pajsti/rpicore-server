@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # mytail – jednotné ovládání Tailscale (Funnel + LAN access)
 #
-#   mytail funnel|funn|-f  on|off     veřejný Funnel jen pro RPIcore (8888 -> 8443)
-#   mytail funnel on all              navíc i port 80 (portál a správa Pi-hole) -> 443
+#   mytail funnel|funn|-f  on|off     veřejný Funnel: RPIcore (8888 -> 8443); když běží brána (webui.gateway),
+#                                     i rozcestník s Pi-hole (8890 -> 443) a WLED (8891 -> 10000) za přihlášením
 #   mytail lan|-l          on|off     sdílení domácí sítě (LAN) přes tailnet
 #   mytail exit|-e         on|off     Pi jako exit node
 #   mytail status|-s                  stav všeho (výchozí bez argumentů)
@@ -19,28 +19,42 @@ if [[ $EUID -ne 0 ]]; then SUDO="sudo"; else SUDO=""; fi
 usage() {
     cat <<USAGE
 Použití:
-  mytail funnel | funn | -f on | off    Veřejný Funnel pro RPIcore (localhost:8888 -> :8443)
-  mytail funnel on all                Navíc portál a správa Pi-hole (localhost:80 -> :443)
+  mytail funnel | funn | -f on | off    Veřejný Funnel: RPIcore (:8443), s bránou i rozcestník + Pi-hole (:443) a WLED (:10000)
   mytail lan | -l on | off            LAN access ($LAN_ROUTE)
   mytail exit | exitnode | -e on | off  Exit node (Pi jako výstupní uzel)
   mytail status | -s                Stav Funnelu a LAN access
 USAGE
 }
 
+# Pi-hole ani WLED se nikdy nezveřejňují přímo, jen přes bránu RPIcore (rpicore/modules/webui/gateway.py)
+GATE="${MYTAIL_GATE_PORT:-8890}"
+
+publish_gate() {   # port brány, veřejný port, co to je
+    if curl -fs -m 5 -o /dev/null "http://127.0.0.1:$1/gate/login"; then
+        $SUDO tailscale funnel --bg "--https=$2" "http://127.0.0.1:$1"
+    else
+        $SUDO tailscale funnel "--https=$2" off >/dev/null 2>&1 || true
+        [[ -z "$3" ]] || echo "$3 se nezveřejní: brána neběží (webui.gateway: true v nastavení RPIcore)."
+    fi
+}
+
+refresh_links() { $SUDO rpicore call webui refresh_portal_links >/dev/null 2>&1 || true; }
+
 funnel_on() {
     $SUDO tailscale up
-    if [[ "$1" == all ]]; then
-        $SUDO tailscale funnel --bg --https=443 http://localhost:80
-    else
-        $SUDO tailscale funnel --https=443 off >/dev/null 2>&1 || true
-    fi
     $SUDO tailscale funnel --bg --https=8443 http://localhost:8888
+    publish_gate "$GATE" 443 "${1:+Rozcestník a Pi-hole}"
+    publish_gate "$((GATE + 1))" 10000 ""
+    refresh_links
     echo "Funnel ZAPNUTÝ."
 }
 
 funnel_off() {
-    $SUDO tailscale funnel --https=443  off || true
-    $SUDO tailscale funnel --https=8443 off || true
+    for p in 443 10000 8443; do $SUDO tailscale funnel "--https=$p" off >/dev/null 2>&1 || true; done
+    refresh_links
+    if tailscale funnel status 2>/dev/null | grep -q "Funnel on"; then
+        echo "Funnel se nepodařilo vypnout celý."; return 1
+    fi
     echo "Funnel VYPNUTÝ."
 }
 

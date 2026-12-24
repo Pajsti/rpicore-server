@@ -144,8 +144,13 @@ What worked when moving a Pi Zero 2 W to a faster card:
 
 ## Opening the dashboard to the internet (Tailscale Funnel, tunnels)
 
-- `mytail funnel on` publishes only the RPIcore panel (`https://<name>.<tailnet>.ts.net:8443`).
-  `mytail funnel on all` adds port 80 (portal and Pi-hole admin) on 443; avoid it unless you need it.
+- `mytail funnel on` publishes the RPIcore panel (`https://<name>.<tailnet>.ts.net:8443`). With the gateway on
+  (`webui.gateway: true`, then restart RPIcore) it also publishes the start page with Pi-hole
+  (`https://<name>.<tailnet>.ts.net`) and, when `webui.wled_url` is set, WLED (port 10000).
+- The gateway asks for the RPIcore password before it shows the start page, Pi-hole or WLED. RPIcore asks for its
+  own login again, and Pi-hole keeps its own password. WLED has none, so the gateway is its only protection.
+  RPIcore forwards WLED from the home network; nothing on the controller has to be changed.
+- Devices on the LAN and Tailscale never see the gateway login. Pi-hole and WLED are never published directly.
 - The internet always needs the password. Admin devices skip the login only from a LAN or Tailscale
   address, never from a public or loopback one, whatever role the address has in the access list.
 - A login from an unknown address gets only the default rights. Give the address a role in the access list for more.

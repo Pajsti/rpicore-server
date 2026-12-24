@@ -31,6 +31,10 @@ DEFAULTS: dict[str, Any] = {
     # Own local domains (e.g. ["home.example"]) under which admin devices skip the login too.
     # Under an unknown domain the password is asked for (protection against DNS rebinding).
     "trusted_domains": [],
+    # Start page, Pi-hole and WLED for the internet behind one login (gateway.py). `mytail funnel on` then
+    # publishes them on 443 and 10000. It listens on loopback only, on this port and the next one.
+    "gateway":       False,
+    "gateway_port":  8890,
 }
 
 # Lokální CLI (`rpicore …` na Pi) se ověřuje tajným tokenem, který služba při startu zapíše sem.
@@ -148,6 +152,7 @@ class _SessionStore:
 
 
 _store = _SessionStore()
+_gate_store = _SessionStore()     # gateway.py: opens the start page, Pi-hole and WLED, not RPIcore
 
 
 class _LoginLimiter:
@@ -646,12 +651,12 @@ body{{background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;mi
     <p>Domácí server · {hostname}</p>
   </div>
   <div class="grid">
-    <a class="card rc" id="rc-link" href="http://{hostname}:{rpicore_port}/rpicore">
+    <a class="card rc" id="rc-link" href="{rpicore_url}">
       <div class="card-icon"><img src="/admin/img/rpicore/icon-192.png" alt=""></div>
       <h2>RPIcore</h2>
       <p>Dashboard, krmítko, kamera, média</p>
     </a>
-    <a class="card ph" id="ph-link" href="https://{hostname}/admin/">
+    <a class="card ph" id="ph-link" href="{pihole_url}">
       <div class="card-icon"><img src="/admin/img/logo.svg" alt=""></div>
       <h2>Pi-hole</h2>
       <p>DNS blokování reklam</p>
@@ -667,14 +672,26 @@ body{{background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;mi
 </body>
 </html>"""
 
+
+def _portal_html(hostname: str, rpicore_url: str, pihole_url: str, wled_url: str) -> str:
+    """The start page. The <!--I18N--> mark is left for the caller: Pi-hole's CSP needs a file, others don't."""
+    q = lambda s: _html.escape(s, quote=True)
+    html = _PORTAL_HTML_TEMPLATE.format(hostname=q(hostname), rpicore_url=q(rpicore_url), pihole_url=q(pihole_url),
+                                        icon_links=_PORTAL_ICON_LINKS, wled_url=q(wled_url or "#"))
+    if not wled_url:
+        html = re.sub(r'\s*<a class="card wl".*?</a>', "", html, flags=re.S)
+    return html.replace("<!--LANG_CSS-->", _LANG_BTN_CSS).replace("<!--LANG_BTN-->", _LANG_BTN)
+
+
 # Points the rpicore link at whatever address the visitor used to open the
 # portal (LAN IP, Tailscale IP, hostname …). Without it the static LAN link stays.
+# Under the ts.net name it takes the https port, when Tailscale publishes it.
 _PORTAL_JS = """(function(){{
   var h = location.hostname;
   if (!h) return;
   if (h.indexOf(':') >= 0) h = '[' + h + ']';
   var a = document.getElementById('rc-link');
-  if (a) a.href = 'http://' + h + ':{port}/rpicore';
+  if (a) a.href = ({https} && /\\.ts\\.net$/.test(h) ? 'https://' + h + ':8443' : 'http://' + h + ':{port}') + '/rpicore';
   var p = document.getElementById('ph-link');
   if (p) p.href = 'https://' + h + '/admin/';
 }})();
@@ -924,6 +941,29 @@ class _H(BaseHTTPRequestHandler):
                                "has_admin": _acl.has_admin()})
         self._json({"ok": False, "error": "not found"}, 404)
 
+    def _login(self, body: dict, store: _SessionStore) -> dict | None:
+        """Check the password and open a session in *store*. None = refused, the answer is already sent.
+        The gateway uses it too, so wrong passwords at both doors count together."""
+        ip = self._client_ip()
+        if not _limiter.busy.acquire(timeout=5):
+            return self._json({"ok": False, "error": "locked"}, 429)
+        try:
+            if _limiter.locked(ip):
+                return self._json({"ok": False, "error": "locked"}, 429)
+            # the well-known default password never works from the internet
+            blocked = self.webui._default_pw and not _is_home_ip(ip)
+            result = {"ok": False} if blocked else self.webui._api_login(body, store)
+            if not result["ok"]:
+                _limiter.fail(ip)
+        finally:
+            _limiter.busy.release()
+        if not result["ok"]:
+            self.webui.log.warning("Failed login from %s", ip)
+            time.sleep(0.5)          # slow down brute force a little more
+            return self._json({"ok": False})
+        _limiter.reset(ip)
+        return result
+
     def do_POST(self):
         import posixpath
         p = posixpath.normpath(urlparse(self.path).path) or "/"
@@ -940,24 +980,9 @@ class _H(BaseHTTPRequestHandler):
 
         # Public
         if p == "/api/login":
-            ip = self._client_ip()
-            if not _limiter.busy.acquire(timeout=5):
-                return self._json({"ok": False, "error": "locked"}, 429)
-            try:
-                if _limiter.locked(ip):
-                    return self._json({"ok": False, "error": "locked"}, 429)
-                # the well-known default password never works from the internet
-                blocked = self.webui._default_pw and not _is_home_ip(ip)
-                result = {"ok": False} if blocked else self.webui._api_login(body)
-                if not result["ok"]:
-                    _limiter.fail(ip)
-            finally:
-                _limiter.busy.release()
-            if not result["ok"]:
-                self.webui.log.warning("Failed login from %s", ip)
-                time.sleep(0.5)          # slow down brute force a little more
-                return self._json({"ok": False})
-            _limiter.reset(ip)
+            result = self._login(body, _store)
+            if not result:
+                return
             resp = b'{"ok":true}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -1327,6 +1352,7 @@ class WebuiModule(BaseModule):
             self._default_pw = False
         super().__init__(merged, event_bus)
         self._server        = None
+        self._gates: list   = []
         self._cli_token     = ""
         self._threads: list[threading.Thread] = []
         self._manager       = None
@@ -1355,6 +1381,12 @@ class WebuiModule(BaseModule):
         t.start(); self._threads.append(t)
         self.log.info("Web UI → http://localhost:%s/rpicore", p)
         self._write_cli_token(p)
+        if self._config.get("gateway"):
+            from rpicore.modules.webui import gateway
+            try:
+                self._gates = gateway.start(self)
+            except OSError as e:          # the dashboard is more important than the gateway
+                self.log.error("Gateway (start page, Pi-hole, WLED) didn't start: %s", e)
         if self._default_pw:
             self.log.warning("Web UI uses the DEFAULT password 'rpicore' — change it in the dashboard (System page)")
         threading.Thread(target=self._create_portal_page_if_missing,
@@ -1391,6 +1423,9 @@ class WebuiModule(BaseModule):
                 try: q.put_nowait(None)
                 except queue.Full: pass
         _acl.flush()
+        for srv in self._gates:
+            srv.shutdown(); srv.server_close()
+        self._gates = []
         if self._server:
             self._server.shutdown()
             self._server.server_close()
@@ -1451,14 +1486,14 @@ class WebuiModule(BaseModule):
 
     # ── Auth ──────────────────────────────────────────────────────────────────
 
-    def _api_login(self, body: dict) -> dict:
+    def _api_login(self, body: dict, store: _SessionStore) -> dict:
         pw       = str(body.get("password", ""))
         remember = bool(body.get("remember", False))
         stored   = self._config.get("password_hash", "")
         if pw and _verify_password(pw, stored):
             if not stored.startswith("pbkdf2$"):
                 self._store_password_hash(_hash_password(pw))   # upgrade legacy hash
-            return {"ok": True, "token": _store.create(remember), "remember": remember}
+            return {"ok": True, "token": store.create(remember), "remember": remember}
         return {"ok": False}
 
     def _store_password_hash(self, h: str) -> None:
@@ -1473,6 +1508,7 @@ class WebuiModule(BaseModule):
             raise ValueError("Heslo musí mít aspoň 10 znaků")
         self._store_password_hash(_hash_password(new_password))
         _store.revoke_all(keep_session)
+        _gate_store.revoke_all()
         return {"ok": True}
 
     def _api_change_password(self, body: dict, session: str = "") -> dict:
@@ -2130,26 +2166,32 @@ class WebuiModule(BaseModule):
     def _create_portal_page_if_missing(self) -> None:
         self.create_portal_page(overwrite=False)
 
+    def refresh_portal_links(self) -> bool:
+        """Rewrite the start page's link script; `mytail funnel on/off` calls it. True = RPIcore has its https port."""
+        code, out = self._run_fixed(["tailscale", "serve", "status", "--json"], 10)
+        try:
+            https = code == 0 and any(k.endswith(":8443") for k in json.loads(out).get("Web") or {})
+        except (ValueError, AttributeError):
+            https = False
+        js = Path("/var/www/html/rpicore-portal.js")
+        if js.parent.exists():
+            js.write_text(_PORTAL_JS.format(port=self._config["port"], https=str(https).lower()))
+        return https
+
     def create_portal_page(self, overwrite: bool = True) -> str:
         """Write portal page to /var/www/html/index.html (Pi-hole's lighttpd web root)."""
-        p      = self._config["port"]
         pi_ip  = self._get_hostname()
-        wled   = str(self._config.get("wled_url") or "").strip()
-        html   = _PORTAL_HTML_TEMPLATE.format(rpicore_port=p, hostname=pi_ip,
-                                              icon_links=_PORTAL_ICON_LINKS,
-                                              wled_url=_html.escape(wled or "#", quote=True))
-        if not wled:
-            html = re.sub(r'\s*<a class="card wl".*?</a>', "", html, flags=re.S)
+        html   = _portal_html(pi_ip, f"http://{pi_ip}:{self._config['port']}/rpicore", f"https://{pi_ip}/admin/",
+                              str(self._config.get("wled_url") or "").strip())
         i18n_js = _i18n_file(html)
-        html = (html.replace("<!--LANG_CSS-->", _LANG_BTN_CSS).replace("<!--LANG_BTN-->", _LANG_BTN)
-                    .replace("<!--I18N-->", '<script src="/rpicore-i18n.js"></script>' if i18n_js else ""))
+        html = html.replace("<!--I18N-->", '<script src="/rpicore-i18n.js"></script>' if i18n_js else "")
         dest   = Path("/var/www/html/index.html")
         try:
             if not dest.parent.exists():
                 return ""          # no web server installed — nothing to do
             # icons + link script are refreshed on every start, the page only on request
             self._write_portal_icons(dest.parent)
-            (dest.parent / "rpicore-portal.js").write_text(_PORTAL_JS.format(port=p))
+            self.refresh_portal_links()
             (dest.parent / "rpicore-i18n.js").write_text(i18n_js, encoding="utf-8")
             self._pihole_serve_all()
             # starší vygenerovanou stránku (bez „v6“) při startu nahradit novou verzí
