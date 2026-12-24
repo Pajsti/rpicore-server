@@ -10,10 +10,11 @@ WebUI Module v3.0
 """
 from __future__ import annotations
 import hashlib, hmac, html as _html, ipaddress, json, os, re, queue, secrets, socket, threading, time, subprocess, mimetypes
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, parse_qs, quote
+from rpicore.core.http_server import LOOPBACK as _LOOPBACK, BoundedServer as _Server
 from rpicore.modules.base import BaseModule, ModuleInfo
 
 try:
@@ -82,7 +83,6 @@ def _hostname(netloc: str) -> str:
     return (urlparse("//" + netloc.strip()).hostname or "").rstrip(".").lower()
 
 # config keys never sent to the browser
-_LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 _SECRET_KEYS = {"password", "password_hash", "token", "web_password", "secret",
                 "authtoken", "cloudflare_token", "private_key", "stream_token", "api_key"}
 
@@ -779,11 +779,27 @@ class _H(BaseHTTPRequestHandler):
                 ok = hmac.compare_digest(tok, self.webui._cli_token)
         return ok
 
+    def _signed_in(self) -> bool:
+        return self._cli() or (self._login_free() and _acl.is_admin(self._client_ip())) or _store.valid(self._cookie())
+
+    def _still_allowed(self, perm: str = ""):
+        """For endless streams: a function that says whether the client may go on. Asks again every
+        2 s, so a logout, a new password or a removed permission also ends what is already open."""
+        due = 0.0
+
+        def check() -> bool:
+            nonlocal due
+            if time.monotonic() < due:
+                return True
+            due = time.monotonic() + 2
+            return self._signed_in() and (not perm or self._cli() or _acl.has_perm(self._client_ip(), perm))
+        return check
+
     def _authed(self) -> bool:
         if self._cli():
             return True
         ip = self._client_ip()
-        ok = (self._login_free() and _acl.is_admin(ip)) or _store.valid(self._cookie())
+        ok = self._signed_in()
         # scanners from the internet must not fill the list (and the SD card)
         if ok or _is_home_ip(ip):
             _acl.touch(ip)
@@ -1134,9 +1150,10 @@ class _H(BaseHTTPRequestHandler):
             self.end_headers()
             if rest:
                 self.wfile.write(rest)
+            allowed = self._still_allowed("view_stream")
             while True:
                 chunk = s.recv(16384)
-                if not chunk:
+                if not chunk or not allowed():
                     break
                 self.wfile.write(chunk)
                 self.wfile.flush()
@@ -1161,11 +1178,14 @@ class _H(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache, no-store")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
+            allowed = self._still_allowed("view_stream")
             while not self.webui._stopping.is_set():
                 try:
                     chunk = q.get(timeout=10)
                 except queue.Empty:
                     break               # capture stopped (mode home, disabled …)
+                if not allowed():
+                    break
                 self.wfile.write(chunk)
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
@@ -1225,10 +1245,11 @@ class _H(BaseHTTPRequestHandler):
         self.end_headers()
         log_path = Path(LOG_FILE)
         last_ping = time.time()
+        allowed = self._still_allowed("console")
         try:
             with open(log_path, errors="replace") as f:
                 f.seek(0, 2)
-                while not self.webui._stopping.is_set():
+                while not self.webui._stopping.is_set() and allowed():
                     line = f.readline()
                     if line:
                         payload = json.dumps({"line": line.rstrip()})
@@ -1247,14 +1268,11 @@ class _H(BaseHTTPRequestHandler):
 
     def _sse_events(self, since: int | None, types: list[str]):
         """S-1: EventBus → Server-Sent Events. ID + ring buffer = dohnání po výpadku (Last-Event-ID)."""
-        perms = set(self._perms())
-        admin = _acl.is_admin(self._client_ip())
-
         def allowed(event: str) -> bool:
             if types and not any(event.startswith(t) for t in types):
                 return False
             need = next((pm for pre, pm in _EVENT_PERMS if event.startswith(pre)), "modules")
-            return admin or need in perms
+            return need in self._perms()            # asked for each event: the permissions may change
 
         q = self.webui._events_subscribe()
         self.send_response(200)
@@ -1272,10 +1290,14 @@ class _H(BaseHTTPRequestHandler):
                 try:
                     item = q.get(timeout=15)
                 except queue.Empty:
+                    if not self._signed_in():
+                        break
                     self.wfile.write(b": ping\n\n")      # keep-alive + detekce odpojení
                     self.wfile.flush()
                     continue
                 if item is None:                            # fronta přetekla / server končí
+                    break
+                if not self._signed_in():                   # logged out, new password
                     break
                 eid, event, payload = item
                 if allowed(event):
@@ -1292,49 +1314,6 @@ _EVENT_PERMS = [("camera.", "view_stream"), ("fishfeeder.", "feeder"), ("dev.", 
 # Šum, který se ven neposílá (_core.* nese nesserializovatelné objekty, system.stats chodí každých 10 s)
 _EVENT_SKIP = ("_core.", "system.stats")
 _ALERT_COOLDOWN_S = 600
-
-
-class _Server(ThreadingHTTPServer):
-    allow_reuse_address = True   # must be set before bind (class attribute)
-    daemon_threads = True        # don't block shutdown on open streams
-    # Every connection holds a thread and up to 1 MB of request body, so a flood of slow clients
-    # could run the Pi out of RAM. Funnel and other tunnels connect from loopback and get only a
-    # part of the slots: a flood from the internet then can't lock out the LAN and Tailscale.
-    max_connections = 40
-    max_tunnelled = 24
-
-    def __init__(self, *args, **kwargs):
-        self._conns: dict[int, bool] = {}        # id(socket) → came from loopback
-        self._conns_lock = threading.Lock()
-        super().__init__(*args, **kwargs)
-
-    def process_request(self, request, client_address):
-        tunnelled = client_address[0] in _LOOPBACK
-        with self._conns_lock:
-            full = (len(self._conns) >= self.max_connections
-                    or (tunnelled and sum(self._conns.values()) >= self.max_tunnelled))
-            if not full:
-                self._conns[id(request)] = tunnelled
-        if full:
-            self.close_request(request)
-            return
-        super().process_request(request, client_address)
-
-    def shutdown_request(self, request):
-        # socketserver calls this also when the thread could not start, so it must not count twice
-        with self._conns_lock:
-            self._conns.pop(id(request), None)
-        super().shutdown_request(request)
-
-    def get_request(self):
-        # Out of file descriptors: accept() fails while the socket stays readable, so
-        # serve_forever would spin at 100 % CPU. Back off instead and let it recover.
-        try:
-            return super().get_request()
-        except OSError as e:
-            if e.errno in (24, 23):   # EMFILE, ENFILE
-                time.sleep(1.0)
-            raise
 
 
 # ── Module ────────────────────────────────────────────────────────────────────

@@ -96,6 +96,9 @@ DEFAULTS: dict[str, Any] = {
 
 # ── Minimal MPD TCP client ────────────────────────────────────────────────────
 
+_CONTROL = re.compile(r"[\x00\r\n]")      # ends a command of the MPD protocol
+
+
 class _MPDClient:
     def __init__(self, host="localhost", port=6600, timeout=5.0):
         self.host    = host
@@ -117,6 +120,9 @@ class _MPDClient:
             self._sock = None
 
     def _send(self, cmd):
+        # one line = one command; only add_many sends more
+        if _CONTROL.search(cmd) and not cmd.startswith("command_list_begin\n"):
+            raise ValueError("invalid character in an MPD command")
         if not self._sock:
             self.connect()
         self._sock.sendall((cmd + "\n").encode())
@@ -178,7 +184,10 @@ class _MPDClient:
                    + "\n".join(f'add "{self._q(u)}"' for u in uris)
                    + "\ncommand_list_end")
     @staticmethod
-    def _q(v):               return str(v).replace("\\", "\\\\").replace('"', '\\"')
+    def _q(v):
+        if _CONTROL.search(str(v)):          # a new line would start another MPD command
+            raise ValueError("invalid character in a path")
+        return str(v).replace("\\", "\\\\").replace('"', '\\"')
     def add(self, uri):      self._send(f'add "{self._q(uri)}"')
     def load(self, pl):      self._send(f'load "{self._q(pl)}"')
     def update(self):        self._send("update")
@@ -1183,6 +1192,11 @@ class MediaModule(BtReceiverMixin, BaseModule):
     _COVER_TYPES = {b"\xff\xd8\xff": ("jpg", "image/jpeg"), b"\x89PNG": ("png", "image/png"),
                     b"RIFF": ("webp", "image/webp")}
 
+    @classmethod
+    def _image_type(cls, data: bytes) -> tuple[str, str] | None:
+        kind = next((v for k, v in cls._COVER_TYPES.items() if data.startswith(k)), None)
+        return None if kind and kind[0] == "webp" and data[8:12] != b"WEBP" else kind
+
     @staticmethod
     def _cover_dir() -> Path:
         d = Path.home() / ".local" / "share" / "rpicore" / "covers"
@@ -1201,8 +1215,8 @@ class MediaModule(BtReceiverMixin, BaseModule):
         data = base64.b64decode(data_b64 or "", validate=False)
         if not 100 <= len(data) <= 700_000:
             raise ValueError("Obrázek je prázdný nebo moc velký (max 700 kB)")
-        kind = next((v for k, v in self._COVER_TYPES.items() if data.startswith(k)), None)
-        if not kind or (kind[0] == "webp" and data[8:12] != b"WEBP"):
+        kind = self._image_type(data)
+        if not kind:
             raise ValueError("Podporované formáty: JPEG, PNG, WebP")
         self.remove_cover(file)
         import hashlib
@@ -1224,7 +1238,7 @@ class MediaModule(BtReceiverMixin, BaseModule):
 
     def get_cover(self, file: str) -> tuple[bytes, str] | None:
         """(data, content-type) nebo None."""
-        if not file or "://" in file:
+        if not file or "://" in file or _CONTROL.search(file):
             return None
         for f in self._cover_files(file):
             if f.exists():
@@ -1243,8 +1257,8 @@ class MediaModule(BtReceiverMixin, BaseModule):
             with socket.create_connection((cfg.get("host", "localhost"), int(cfg.get("port", 6600))), timeout=5) as s:
                 f = s.makefile("rb")
                 f.readline()                               # OK MPD x.y.z
-                q = file.replace("\\", "\\\\").replace('"', '\\"')
-                data, ctype, off = b"", "image/jpeg", 0
+                q = _MPDClient._q(file)
+                data, off = b"", 0
                 while True:
                     s.sendall(f'readpicture "{q}" {off}\n'.encode())
                     size = binary = None
@@ -1254,14 +1268,16 @@ class MediaModule(BtReceiverMixin, BaseModule):
                             break
                         k, _, v = line.partition(": ")
                         if k == "size": size = int(v)
-                        elif k == "type": ctype = v
                         elif k == "binary":
                             binary = int(v); data += f.read(binary); f.readline()   # \n za daty
                     if not binary or size is None or len(data) >= size or len(data) > 5_000_000:
                         break
                     off = len(data)
-                if data:
-                    res = (data, ctype)
+                # The type comes from the data, not from the tag: a file tagged text/html would
+                # otherwise open as a page of the dashboard.
+                kind = self._image_type(data)
+                if kind:
+                    res = (data, kind[1])
         except Exception as e:
             self.log.debug("readpicture %s: %s", file, e)
         if len(cache) > 200:
@@ -1846,14 +1862,21 @@ class MediaModule(BtReceiverMixin, BaseModule):
         if not os.path.exists(binary):
             self.log.warning("go2rtc not found — install via install.sh or webui Google Cast tab")
             return
-        go2rtc_dir = Path.home() / ".config" / "rpicore" / "go2rtc"
-        go2rtc_dir.mkdir(parents=True, exist_ok=True)
-        config_path = go2rtc_dir / "go2rtc.yaml"
-        config_path.write_text("api:\n  listen: \":0\"\ncast:\n  interface: \"\"\n")
+        (Path.home() / ".config/rpicore/go2rtc/go2rtc.yaml").unlink(missing_ok=True)    # older versions
+        # go2rtc has no login and can start programs, so nothing of it is open to the network (by
+        # default it also listens on 8554 and 8555), it has no file to save changes to, and it
+        # doesn't run as root.
+        conf = {"app": {"modules": ["api"]}, "api": {"listen": f"127.0.0.1:{int(cfg.get('port') or 8097)}"},
+                **{k: {"listen": ""} for k in ("rtsp", "webrtc", "srtp")}}
+        who = {}
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            import pwd
+            nobody = pwd.getpwnam("nobody")
+            who = {"user": nobody.pw_uid, "group": nobody.pw_gid, "extra_groups": []}
         self.log.info("Starting go2rtc Cast receiver as '%s'", cfg.get("name", "RPIcore Speaker"))
         self._go2rtc_proc = subprocess.Popen(
-            [binary, "-config", str(config_path)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            [binary, "-config", json.dumps(conf)], cwd="/", env={"PATH": "/usr/bin:/bin"},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **who
         )
         self.log.info("go2rtc started (PID %s)", self._go2rtc_proc.pid)
 

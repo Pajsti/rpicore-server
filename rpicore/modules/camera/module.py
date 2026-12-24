@@ -42,11 +42,11 @@ import subprocess
 import threading
 import time
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from socketserver import ThreadingMixIn
 from typing import Any
 
+from rpicore.core.http_server import BoundedServer
 from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge
 from rpicore.modules.camera.saver import LowStream
 from rpicore.modules.camera.zones import ZoneDetector, clean_zones
@@ -113,13 +113,15 @@ _MAX_BUF = 8 * 1024 * 1024
 STREAM_BUF = 96 * 1024      # socket buffer of the live stream (one or two frames)
 
 
-class _ThreadHTTP(ThreadingMixIn, HTTPServer):
-    allow_reuse_address = True
-    daemon_threads = True
+class _ThreadHTTP(BoundedServer):
+    # The dashboard and the app watch through RPIcore, i.e. from loopback. Direct connections have
+    # their own small share, so a flood from the network can't take the picture away from them.
+    max_direct = 12
 
 
 class _Handler(BaseHTTPRequestHandler):
     cam: "CameraModule" = None
+    timeout = 10                 # for the request; without it a silent client holds a thread forever
 
     def log_message(self, *a): pass
     def version_string(self): return "rpicore"
@@ -139,6 +141,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"401 Unauthorized - missing or invalid token")
             return
 
+        self.connection.settimeout(60)       # a viewer that stopped reading
         if p in ("/stream", "/"):
             if self.cam._mode == "home":
                 self.send_error(503, "Camera inactive (home mode)")
@@ -173,7 +176,7 @@ class _Handler(BaseHTTPRequestHandler):
                                 + frame + b"\r\n"
                             )
                             self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
+            except OSError:                  # gone, or not reading for too long
                 pass
 
         elif p == "/snapshot":
