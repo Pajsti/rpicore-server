@@ -124,7 +124,8 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
 - **Vzhled** – theme; how to install the dashboard as an app.
 - **Informace** – hostname, IP, uptime, Pi time, temperature, RAM; **Podrobnosti**.
 - **Ovládání** – restart or stop RPIcore, restart or power off the Pi (each asks first).
-- **Zabezpečení** – change the dashboard password; **Přegenerovat portál** rewrites the start page.
+- **Zabezpečení** – change the dashboard password; **Přegenerovat portál** rewrites the start page. With the
+  gateway on, **Které heslo** chooses between RPIcore and *Vstup z internetu* (start page, Pi-hole and WLED).
 - **Ventilátor (rpifan)** – switch the fan on or off by hand. Above 50 °C the fan returns to
   automatic mode on its own.
 - **Tailscale (mytail)** – Funnel, LAN access and Exit node switches, with warnings before risky
@@ -144,7 +145,7 @@ open the page (LAN IP, hostname or Tailscale IP). Pi-hole's own certificate is i
 the browser warns once about HTTPS – confirm it.
 
 From the internet the page is at `https://<name>.<tailnet>.ts.net` when the gateway is on. It asks for the
-RPIcore password first – see [operations](operations.md#opening-the-dashboard-to-the-internet-tailscale-funnel-tunnels).
+password first – see [operations](operations.md#opening-the-dashboard-to-the-internet-tailscale-funnel-tunnels).
 
 The page is regenerated on start when it is an older RPIcore version, or on demand with **Systém ›
 Přegenerovat portál**. A page you wrote yourself is never overwritten.

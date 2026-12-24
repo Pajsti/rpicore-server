@@ -147,8 +147,9 @@ What worked when moving a Pi Zero 2 W to a faster card:
 - `mytail funnel on` publishes the RPIcore panel (`https://<name>.<tailnet>.ts.net:8443`). With the gateway on
   (`webui.gateway: true`, then restart RPIcore) it also publishes the start page with Pi-hole
   (`https://<name>.<tailnet>.ts.net`) and, when `webui.wled_url` is set, WLED (port 10000).
-- The gateway asks for the RPIcore password before it shows the start page, Pi-hole or WLED. RPIcore asks for its
-  own login again, and Pi-hole keeps its own password. WLED has none, so the gateway is its only protection.
+- The gateway asks for a password before it shows the start page, Pi-hole or WLED. It is the RPIcore password until
+  you set a separate one (**Systém › Zabezpečení › Které heslo**: *Vstup z internetu*). RPIcore asks for its own
+  login again, and Pi-hole keeps its own password. WLED has none, so the gateway is its only protection.
   RPIcore forwards WLED from the home network; nothing on the controller has to be changed.
 - Devices on the LAN and Tailscale never see the gateway login. Pi-hole and WLED are never published directly.
 - The internet always needs the password. Admin devices skip the login only from a LAN or Tailscale
@@ -158,6 +159,9 @@ What worked when moving a Pi Zero 2 W to a faster card:
   devices are asked for the password there (protection against DNS rebinding).
 - 5 wrong passwords lock an address for a minute, 30 from the whole internet lock public logins for up to
   5 minutes. Home devices are not affected. The default password never works from the internet.
+  A gateway with its own password counts separately.
+- Forgotten passwords, on the Pi: `rpicore call webui set_password '<new>'` for RPIcore,
+  `rpicore call webui set_gateway_password '<new>'` for the gateway (without a value = the same as RPIcore).
 - Tests: `python -m unittest discover tests`.
 
 ## Stopping and the camera watchdog

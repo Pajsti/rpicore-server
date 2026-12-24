@@ -69,7 +69,7 @@ Frequently used methods:
 | `POST /api/module` | `{"module": "camera", "action": "start\|stop\|restart\|enable\|disable\|autostart_on\|autostart_off"}` | `modules` |
 | `GET/POST /api/config/<module>` | read / merge settings (`{"motion.sensitivity": 40}` style keys; motion zones: `{"motion.zones": [{"mode": "watch\|ignore", "points": [[x, y], …]}]}`, x/y 0–1) | `config` |
 | `POST /api/server` | `{"action": "restart\|shutdown"}` – restart or stop RPIcore | `modules` |
-| `POST /api/password` | change the dashboard password | `config` |
+| `POST /api/password` | `{"old","new","target"}`: change the password; `target` is `rpicore` (default) or `gateway` (empty `new` = the same as RPIcore). `old` is always the RPIcore password | `config` |
 | `POST /api/portal/update` | rewrite the start page on port 80 | `config` |
 
 ## System actions: `POST /api/system`

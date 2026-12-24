@@ -29,6 +29,7 @@ DEFAULTS: dict[str, Any] = {
     "wled_url":      "",                       # odkaz na portálu (port 80), např. http://192.168.1.50; prázdné = bez dlaždice WLED
     "password_hash": "",          # pbkdf2$salt$hash (or legacy sha256 hex); empty = use `password`
     "password":      "rpicore",   # plain, only used while no password_hash is set
+    "gateway_password_hash": "",  # own password of the gateway (gateway.py); empty = the same as RPIcore
     # Own local domains (e.g. ["home.example"]) under which admin devices skip the login too.
     # Under an unknown domain the password is asked for (protection against DNS rebinding).
     "trusted_domains": [],
@@ -83,7 +84,7 @@ def _hostname(netloc: str) -> str:
     return (urlparse("//" + netloc.strip()).hostname or "").rstrip(".").lower()
 
 # config keys never sent to the browser
-_SECRET_KEYS = {"password", "password_hash", "token", "web_password", "secret",
+_SECRET_KEYS = {"password", "password_hash", "gateway_password_hash", "token", "web_password", "secret",
                 "authtoken", "cloudflare_token", "private_key", "stream_token", "api_key"}
 
 
@@ -190,6 +191,9 @@ class _LoginLimiter:
 
 
 _limiter = _LoginLimiter()
+# For a gateway with its own password. Signing in resets the counter, so with a common one somebody who
+# knows only the gateway's password could go on guessing RPIcore's.
+_gate_limiter = _LoginLimiter()
 
 
 ALL_PERMS = [
@@ -959,25 +963,27 @@ class _H(BaseHTTPRequestHandler):
 
     def _login(self, body: dict, store: _SessionStore) -> dict | None:
         """Check the password and open a session in *store*. None = refused, the answer is already sent.
-        The gateway uses it too, so wrong passwords at both doors count together."""
+        The gateway uses it too: while it has no password of its own, wrong ones at both doors count together."""
         ip = self._client_ip()
+        own = store is _gate_store and self.webui.gateway_has_password()
+        limiter = _gate_limiter if own else _limiter
         if not _limiter.busy.acquire(timeout=5):
             return self._json({"ok": False, "error": "locked"}, 429)
         try:
-            if _limiter.locked(ip):
+            if limiter.locked(ip):
                 return self._json({"ok": False, "error": "locked"}, 429)
             # the well-known default password never works from the internet
-            blocked = self.webui._default_pw and not _is_home_ip(ip)
+            blocked = self.webui._default_pw and not own and not _is_home_ip(ip)
             result = {"ok": False} if blocked else self.webui._api_login(body, store)
             if not result["ok"]:
-                _limiter.fail(ip)
+                limiter.fail(ip)
         finally:
             _limiter.busy.release()
         if not result["ok"]:
             self.webui.log.warning("Failed login from %s", ip)
             time.sleep(0.5)          # slow down brute force a little more
             return self._json({"ok": False})
-        _limiter.reset(ip)
+        limiter.reset(ip)
         return result
 
     def do_POST(self):
@@ -1468,7 +1474,8 @@ class WebuiModule(BaseModule):
     def _api_login(self, body: dict, store: _SessionStore) -> dict:
         pw       = str(body.get("password", ""))
         remember = bool(body.get("remember", False))
-        stored   = self._config.get("password_hash", "")
+        own      = store is _gate_store and self.gateway_has_password()
+        stored   = self._config["gateway_password_hash"] if own else self._config.get("password_hash", "")
         if pw and _verify_password(pw, stored):
             if not stored.startswith("pbkdf2$"):
                 self._store_password_hash(_hash_password(pw))   # upgrade legacy hash
@@ -1487,14 +1494,34 @@ class WebuiModule(BaseModule):
             raise ValueError("Heslo musí mít aspoň 10 znaků")
         self._store_password_hash(_hash_password(new_password))
         _store.revoke_all(keep_session)
+        if not self.gateway_has_password():
+            _gate_store.revoke_all()
+        return {"ok": True}
+
+    def gateway_has_password(self) -> bool:
+        return bool(self._config.get("gateway_password_hash"))
+
+    def set_gateway_password(self, new_password: str = "") -> dict:
+        """Give the gateway (start page, Pi-hole and WLED from the internet) its own password; empty = the
+        same as RPIcore. Everyone signed in there is logged out."""
+        if new_password and len(new_password) < MIN_PASSWORD:
+            raise ValueError("Heslo musí mít aspoň 10 znaků")
+        self._config["gateway_password_hash"] = _hash_password(new_password) if new_password else ""
+        self._persist("gateway_password_hash")
         _gate_store.revoke_all()
         return {"ok": True}
 
     def _api_change_password(self, body: dict, session: str = "") -> dict:
         if not _verify_password(str(body.get("old", "")), self._config.get("password_hash", "")):
             return {"ok": False, "error": "Současné heslo nesouhlasí"}
+        target, new = body.get("target", "rpicore"), str(body.get("new") or "")
         try:
-            self.set_password(str(body.get("new", "")), session)
+            if target == "gateway":
+                self.set_gateway_password(new)
+            elif target == "rpicore":
+                self.set_password(new, session)
+            else:
+                return {"ok": False, "error": "unknown target"}
         except ValueError as e:
             return {"ok": False, "error": str(e)}
         return {"ok": True}
@@ -1716,7 +1743,7 @@ class WebuiModule(BaseModule):
     def _api_set_config(self, module, body):
         mgr = self._manager
         if not mgr: return {"ok": False, "error": "no manager"}
-        if module == "webui" and set(body) & {"password", "password_hash"}:
+        if module == "webui" and {k.split(".")[0] for k in body} & {"password", "password_hash", "gateway_password_hash"}:
             return {"ok": False, "error": "Heslo měň přes System → Zabezpečení"}
         try:
             for dotkey, val in body.items():

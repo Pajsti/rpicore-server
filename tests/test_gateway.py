@@ -65,7 +65,7 @@ class GatewayTest(unittest.TestCase):
             s.shutdown(); s.server_close()
 
     def setUp(self):
-        W._limiter._fails.clear(); W._store.revoke_all(); W._gate_store.revoke_all(); Upstream.seen.clear()
+        W._limiter._fails.clear(); W._gate_limiter._fails.clear(); W._store.revoke_all(); W._gate_store.revoke_all(); Upstream.seen.clear()
         self.ui._default_pw = False; self.ui._config.update(self.config, gateway_port=self.ui._config["gateway_port"])
         W._acl._data = {"_meta": {"mode": "acl", "default_role": "default", "default_perms": []},
                         "192.168.7.10": {"role": "admin", "perms": []}}
@@ -181,6 +181,51 @@ class GatewayTest(unittest.TestCase):
         cookie = self.login()[1]
         self.ui.set_password(A.PW)
         self.assertEqual(self.req(self.portal, "/admin/", Cookie=cookie).status, 401)
+
+    def test_own_password(self):
+        own = "gateway only password"
+        change = lambda **b: self.ui._api_change_password({"old": A.PW, "target": "gateway", **b})["ok"]
+        before = self.login()[1]
+        self.assertFalse(change(old="wrong", new=own)); self.assertFalse(change(new="short"))
+        self.assertFalse(change(target="nonsense", new=own))
+        self.assertTrue(W._verify_password(A.PW, self.ui._config["password_hash"]))        # and nothing else changed
+        self.assertIn("Zadej heslo RPIcore pro", self.req(self.portal, "/gate/login").text)
+        main = W._store.create(True)
+        self.assertTrue(change(new=own))
+        self.assertTrue(W._store.valid(main))                                              # RPIcore stays signed in
+        self.assertEqual(self.req(self.portal, "/admin/", Cookie=before).status, 401)      # the gateway doesn't
+        self.assertNotIn("Zadej heslo RPIcore pro", self.req(self.portal, "/gate/login").text.split("<form")[0].split("</script>")[-1])
+        self.assertEqual(self.login()[1], "")                                              # each door only its own password
+        self.assertFalse(self.ui._api_login({"password": own}, W._store)["ok"])
+        self.assertTrue(self.ui._api_login({"password": A.PW}, W._store)["ok"])
+        cookie = self.login(pw=own)[1]
+        self.assertEqual(self.req(self.wled, "/json", Cookie=cookie).status, 200)
+        self.ui.set_password(A.PW)                                                         # RPIcore's password is not its business
+        self.assertEqual(self.req(self.portal, "/admin/", Cookie=cookie).status, 200)
+        self.assertNotIn(own, json.dumps(W._redact(self.ui._config)))
+        self.assertEqual(W._redact(self.ui._config)["gateway_password_hash"], "•••")
+        self.assertTrue(change(new=""))                                                    # back to the common one
+        self.assertEqual(self.req(self.portal, "/admin/", Cookie=cookie).status, 401)
+        self.assertEqual(self.login(pw=own)[1], ""); self.assertNotEqual(self.login()[1], "")
+
+    def test_gateway_login_does_not_reset_guesses_at_rpicore(self):
+        own = "gateway only password"
+        self.ui.set_gateway_password(own)
+        for i in range(W.LOGIN_MAX_FAILS):
+            W._limiter.fail(NET)
+        self.assertNotEqual(self.login(pw=own)[1], "")
+        self.assertTrue(W._limiter.locked(NET))
+        self.login(pw="wrong"); self.assertEqual(len(W._gate_limiter._fails[NET]), 1)
+        self.assertEqual(len(W._limiter._fails[NET]), W.LOGIN_MAX_FAILS)
+        self.ui._default_pw = True                             # RPIcore still has the well-known password …
+        self.assertNotEqual(self.login(pw=own)[1], ""); self.assertEqual(self.login(pw=A.PW)[1], "")
+        self.ui.set_gateway_password("")
+        W._limiter._fails.clear(); self.assertEqual(self.login()[1], "")     # … and it opens nothing from the internet
+
+    def test_config_api_cannot_set_the_password(self):
+        self.ui._manager = object(); self.addCleanup(setattr, self.ui, "_manager", None)
+        for k in ("gateway_password_hash", "password_hash", "password", "gateway_password_hash.x"):
+            self.assertFalse(self.ui._api_set_config("webui", {k: "x"})["ok"], k)
 
     def test_off_or_missing(self):
         cookie = self.login()[1]

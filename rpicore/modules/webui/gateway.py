@@ -107,7 +107,9 @@ class _Gate(BaseHTTPRequestHandler):
 
     def _login_page(self):
         html = (W._LOGIN_HTML.replace("'/api/login'", "'/gate/login'").replace("let dest='/rpicore'", "let dest='/'")
-                .replace("Zadej heslo k ovládacímu panelu.", "Zadej heslo RPIcore pro vstup na rozcestník, do Pi-hole a WLED.")
+                .replace("Zadej heslo k ovládacímu panelu.",
+                         "Zadej heslo pro vstup na rozcestník, do Pi-hole a WLED." if self.webui.gateway_has_password()
+                         else "Zadej heslo RPIcore pro vstup na rozcestník, do Pi-hole a WLED.")
                 .replace("<!--ICON_LINKS-->", W._ICON_LINKS))
         html = (html.replace("<!--LANG_CSS-->", W._LANG_BTN_CSS).replace("<!--LANG_BTN-->", W._LANG_BTN)
                     .replace("<!--I18N-->", W._i18n_scripts(html)))

@@ -2207,6 +2207,7 @@ function quickCmd(c){$('#term-i').value=c;runTerm();}
 
 // ── System ────────────────────────────────────────────────────────────────────
 PAGES.system=async el=>{
+  const wc=hasPerm('config')?await API.cfg('webui').catch(()=>({})):{},gate=!!(wc.gateway&&'gateway_password_hash' in wc),own=!!wc.gateway_password_hash;
   const t=document.documentElement.dataset.theme||'';
   const h=S.host||{},s=S.stats||{};
   el.innerHTML=`<div class="stack"><div class="grid">
@@ -2221,8 +2222,9 @@ PAGES.system=async el=>{
     ${hasPerm('console')?`<button class="big-act" onclick="piPower('reboot')">${icon('refresh')}<b>Restart RPi</b><span>systemctl reboot</span></button>
     <button class="big-act danger" onclick="piPower('poweroff')">${icon('power')}<b>Vypnout RPi</b><span>systemctl poweroff</span></button>`:''}</div>`):''}
   <div class="grid">
-    ${hasPerm('config')?card('Zabezpečení','lock',`<div class="fg">${fld('Současné heslo',inp('pw-old','','type="password" autocomplete="current-password"'))}${fld('Nové heslo',inp('pw-new','','type="password" autocomplete="new-password"'))}${fld('Nové heslo znovu',inp('pw-new2','','type="password" autocomplete="new-password"'))}</div>
-      <div class="btns"><button class="btn pri" onclick="changePw(this)">Změnit heslo</button><button class="btn" onclick="portalUpdate(this)">${icon('globe')}Přegenerovat portál</button></div>`):''}
+    ${hasPerm('config')?card('Zabezpečení','lock',`${gate?`<div class="fg">${fld('Které heslo',sel('pw-which',[['rpicore','RPIcore'],['gateway','Vstup z internetu']],'rpicore').replace('<select ','<select onchange="pwWhich()" '))}</div>
+      <div id="pw-gate" class="note small" style="display:none;margin:8px 0"><span>Otevírá rozcestník, Pi-hole a WLED z internetu.</span> <span>${own?'Teď má vlastní heslo.':'Teď je stejné jako heslo RPIcore.'}</span></div>`:''}<div class="fg">${fld(gate?'Současné heslo RPIcore':'Současné heslo',inp('pw-old','','type="password" autocomplete="current-password"'))}${fld('Nové heslo',inp('pw-new','','type="password" autocomplete="new-password"'))}${fld('Nové heslo znovu',inp('pw-new2','','type="password" autocomplete="new-password"'))}</div>
+      <div class="btns"><button class="btn pri" onclick="changePw(this)">Změnit heslo</button>${gate&&own?`<button class="btn" id="pw-same" style="display:none" onclick="changePw(this,true)">Stejné jako RPIcore</button>`:''}<button class="btn" onclick="portalUpdate(this)">${icon('globe')}Přegenerovat portál</button></div>`):''}
     ${hasPerm('console')?card('Ventilátor (rpifan)','wind',`<div class="note small">Volá jen <code>rpifan on/off</code>. Nad 50 °C se rpifan sám vrátí do automatiky.</div>
       <div class="tg"><div class="tg-t"><b>Ventilátor</b><span id="fan-status" class="mono">…</span></div><label class="switch"><input type="checkbox" id="fan-sw" onchange="setFan(this)"><span></span></label></div>`):''}
     ${hasPerm('console')?card('Tailscale (mytail)','shield',`<div class="note small">Volá <code>mytail</code> na RPi. Stav: <span id="mt-status" class="mono">…</span></div>
@@ -2271,11 +2273,13 @@ async function serverShutdown(){if(!confirm('Zastavit RPIcore?'))return;await AP
 async function serverRestart(){if(!confirm('Restartovat RPIcore?'))return;await API.post('/api/server',{action:'restart'});toast('Restartuji… stránka se obnoví');waitBack();}
 async function piPower(a){if(!confirm(a==='reboot'?'Restartovat Raspberry Pi?':'Vypnout Raspberry Pi? Zapnout ho půjde jen fyzicky.'))return;API.shell('systemctl '+a);toast(a==='reboot'?'RPi se restartuje…':'RPi se vypíná…');if(a==='reboot')waitBack(20000);}
 function waitBack(delay=4000){setTimeout(function poll(){fetch('/api/status',{credentials:'same-origin'}).then(r=>{if(r.ok)location.reload();else setTimeout(poll,2000);}).catch(()=>setTimeout(poll,2000));},delay);}
-async function changePw(btn){
-  const n=val('pw-new');if(n.length<10){toast('Nové heslo musí mít aspoň 10 znaků','err');return;}
-  if(n!==val('pw-new2')){toast('Hesla se neshodují','err');return;}
-  const r=await busy(btn,()=>API.post('/api/password',{old:val('pw-old'),new:n}));
-  if(r.ok){done(btn,'Změněno');['pw-old','pw-new','pw-new2'].forEach(i=>$('#'+i).value='');}else toast(r.error||'Chyba','err');
+function pwWhich(){const g=val('pw-which')==='gateway';['pw-gate','pw-same'].forEach(i=>{const e=document.getElementById(i);if(e)e.style.display=g?'':'none';});}
+async function changePw(btn,same){
+  const g=val('pw-which')==='gateway',n=same?'':val('pw-new');if(!same&&n.length<10){toast('Nové heslo musí mít aspoň 10 znaků','err');return;}
+  if(!same&&n!==val('pw-new2')){toast('Hesla se neshodují','err');return;}
+  const r=await busy(btn,()=>API.post('/api/password',{old:val('pw-old'),new:n,target:g?'gateway':'rpicore'}));
+  if(r.ok&&g){toast('Heslo změněno');render();}
+  else if(r.ok){done(btn,'Změněno');['pw-old','pw-new','pw-new2'].forEach(i=>$('#'+i).value='');}else toast(r.error||'Chyba','err');
 }
 async function portalUpdate(btn){const r=await busy(btn,()=>API.post('/api/portal/update'));r.ok&&r.path?toast('Portál zapsán: '+r.path):toast('Portál nejde zapsat (chybí /var/www/html?)','err');}
 
