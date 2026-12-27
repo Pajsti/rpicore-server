@@ -753,7 +753,7 @@ async function refreshStatus(){
   const d=await API.get('/api/status');
   if(!d||!d.modules)return;
   const firstLoad=!S.loaded;
-  Object.assign(S,{modules:d.modules||{},available:d.available||[],stats:d.stats||{},advice:d.advice||{},
+  Object.assign(S,{modules:d.modules||{},available:d.available||[],stats:d.stats||{},advice:d.advice||{},config_broken:d.config_broken||'',
     host:d.host||{},perms:d.perms||[],isAdmin:!!d.is_admin,feeder:d.feeder||null,media:d.media||null,autostart:d.autostart||{},
     client_ip:d.client_ip||'',climate:d.climate||null,profile:d.profile||'lite',ui:d.ui||{},loaded:true});
   if(firstLoad)buildNav();else updateNav();
@@ -848,7 +848,7 @@ function updateDashboard(full){
     statCard('hdd','Disk',fmt(disk,0,'%'),`${s.disk_free_gb??'—'} GB volno`,disk,lvlColor(disk,80,92));
   renderClimate();
   const adv=S.advice||{};
-  $('#d-alert').innerHTML=adv.issues&&adv.issues.length?`<div class="alert">${icon('alert')}<div><b>Vysoká zátěž:</b> ${adv.issues.map(esc).join(', ')}${(adv.candidates||[]).length?`<div class="small muted">Zvaž zastavení: ${adv.candidates.map(c=>esc(title(c.module))).join(', ')}</div>`:''}</div></div>`:'';
+  $('#d-alert').innerHTML=(S.config_broken?`<div class="alert">${icon('alert')}<div><b>Soubor config.yaml se nepodařilo načíst.</b><div class="small muted"><span>Tvoje úprava neplatí, je uložená jako</span> <span class="mono" translate="no">${esc(S.config_broken)}</span></div></div></div>`:'')+(adv.issues&&adv.issues.length?`<div class="alert">${icon('alert')}<div><b>Vysoká zátěž:</b> ${adv.issues.map(esc).join(', ')}${(adv.candidates||[]).length?`<div class="small muted">Zvaž zastavení: ${adv.candidates.map(c=>esc(title(c.module))).join(', ')}</div>`:''}</div></div>`:'');
   // widgets
   const w=[];
   if(S.available.includes('fishfeeder')&&hasPerm('feeder'))w.push(feederWidget());
@@ -1064,7 +1064,7 @@ PAGES.fishfeeder=async el=>{
         <div class="btns"><button class="btn pri" onclick="ffSaveHw(this)" ${hasPerm('config')?'':'disabled'}>Uložit</button>${running?`<button class="btn" onclick="ffTest(this)">${icon('zap')}Test relé (0,5 s)</button>`:''}</div>`)}
     </div>
     <div class="grid">
-      ${card('Historie krmení','clock',listOr(hist.map(h=>li(h.result==='ok'?'check':'alert',fmtWhen(h.ts),`${esc(h.source)} · ${h.cycles} cyklů`,`<span class="badge ${h.result==='ok'?'ok':'err'}">${esc(h.result)}</span>`)),running?'Zatím žádné krmení':'Modul neběží'))}
+      ${card('Historie krmení','clock',listOr(hist.map(h=>li(h.result==='ok'?'check':'alert',fmtWhen(h.ts),h.result==='vynecháno'?'krmítko v tu dobu neběželo':`${esc(h.source)} · ${h.cycles} cyklů`,`<span class="badge ${h.result==='ok'?'ok':'err'}">${esc(h.result)}</span>`)),running?'Zatím žádné krmení':'Modul neběží'))}
       ${card('Konzole','terminal',`<div class="console" id="ff-log" style="height:260px"></div>`)}
     </div></div>`;
   after(el,()=>{

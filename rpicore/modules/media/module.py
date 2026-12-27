@@ -926,7 +926,12 @@ class MediaModule(BtReceiverMixin, BaseModule):
             pass
 
     def stop_playback(self):   self._cmd(self._mpd.stop)
-    def next_track(self):      self._cmd(self._mpd.next)
+    def next_track(self):
+        st = self._cmd(self._mpd.status)
+        if "nextsong" not in st and st.get("state") in ("play", "pause") and not self._queue_from_library(st):
+            return                 # radio or an empty library: nowhere to go, MPD would only stop playing
+        self._cmd(self._mpd.next)
+
     def prev_track(self):      self._cmd(self._mpd.previous)
     def set_repeat(self, on):  self._cmd(self._mpd.repeat, 1 if on else 0)
     def set_random(self, on):  self._cmd(self._mpd.random, 1 if on else 0)
@@ -1140,6 +1145,15 @@ class MediaModule(BtReceiverMixin, BaseModule):
             # současná písnička není v knihovně (rádio, smazaná) → první, která následuje abecedně
             i = next((n - 1 for n, f in enumerate(files) if f.lower() > (current or "").lower()), -1)
         return files[(i + 1) % len(files)]
+
+    def _queue_from_library(self, st: dict) -> bool:
+        """"Next" on the last song of the queue (a song played from the library is alone there): add the next
+        one from the library. Also with autoplay_library off, that setting is about going on by itself."""
+        cur = self._cmd(self._mpd.currentsong).get("file", "")
+        nxt = None if not cur or "://" in cur else self._next_library_file(cur, st.get("random") == "1")
+        if nxt:
+            self._cmd(self._mpd.add, nxt)
+        return bool(nxt)
 
     def _autofill(self) -> None:
         """Hraje poslední písnička fronty a blíží se konec → připojit další z knihovny (plynule, bez pauzy)."""

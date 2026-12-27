@@ -14,11 +14,15 @@ from __future__ import annotations
 import copy
 import logging
 import os
+import shutil
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+from rpicore.core.files import write_atomic
 
 log = logging.getLogger("rpicore.config")
 
@@ -30,6 +34,7 @@ _PROFILES_DIR = _BASE / "config" / "profiles"
 PROFILES      = ("lite", "smooth")
 DEFAULT_PROFILE = "lite"
 _USER_CFG     = Path.home() / ".config" / "rpicore" / "config.yaml"
+_GOOD_CFG     = _USER_CFG.with_name("config.yaml.good")     # last version that could be read
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -52,6 +57,29 @@ def _load_yaml(path: Path) -> dict:
     except Exception as exc:
         log.warning("Could not load %s: %s", path, exc)
         return {}
+
+
+def _parse_user(text: str) -> dict:
+    """Settings of the user; raises when the text can't be what RPIcore or the user meant to save."""
+    data = yaml.safe_load(text)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("it isn't a list of settings")
+    return data
+
+
+def _check_sections(user: dict, good: dict) -> None:
+    """A wrong indent is still valid YAML, but it leaves a section with nothing under it: the module would
+    get its defaults, webui even the default password."""
+    if good and not user:
+        raise ValueError("it is empty")
+    had, have = good.get("modules") or {}, user.get("modules")
+    if had and not (have and isinstance(have, dict)):
+        raise ValueError("there is nothing under modules:")
+    for name, cfg in had.items():
+        if cfg and name in have and not isinstance(have[name], dict):
+            raise ValueError(f"there is nothing under {name}:")
 
 
 def _diff(cur: dict, base: dict) -> dict:
@@ -95,6 +123,7 @@ class ConfigLoader:
     def __init__(self) -> None:
         self._cache: dict[str, Any] = {}
         self._save_lock = threading.Lock()
+        self.broken = ""        # name of the copy of a config.yaml that couldn't be read
 
     def load_all(self) -> dict[str, Any]:
         """Build the merged global config."""
@@ -111,7 +140,7 @@ class ConfigLoader:
 
         # hardware profile (lite = Pi Zero 2 W class, smooth = Pi 4/5): sits under the user
         # config, so anything the user set explicitly still wins
-        user = _load_yaml(_USER_CFG)
+        user = self._load_user()
         prof = (os.environ.get("RPICORE_PROFILE") or (user.get("core") or {}).get("profile")
                 or DEFAULT_PROFILE).strip().lower()
         if prof not in PROFILES:
@@ -133,6 +162,44 @@ class ConfigLoader:
         self._cache = cfg
         return cfg
 
+    def _load_user(self) -> dict:
+        """The user's settings, or the last good ones when the file is damaged (a typo, a power cut).
+
+        The damaged file is kept under another name. Going on with empty settings would lose everything:
+        the next save writes config.yaml again from what RPIcore has in memory.
+        """
+        self.broken = ""
+        if not _USER_CFG.exists():
+            return {}                               # deleted on purpose = back to the defaults
+        try:
+            good_text = _GOOD_CFG.read_text(encoding="utf-8")
+            good = _parse_user(good_text)
+        except Exception:
+            good_text, good = "", {}
+        try:
+            text = _USER_CFG.read_text(encoding="utf-8")
+            user = _parse_user(text)
+            _check_sections(user, good)
+        except Exception as exc:
+            log.error("config.yaml can't be read, RPIcore continues with %s: %s",
+                      "the last good settings" if good else "the default settings", exc)
+            aside = _USER_CFG.with_name(time.strftime("config.yaml.broken-%Y%m%d-%H%M%S"))
+            try:
+                shutil.copy2(_USER_CFG, aside)
+                self.broken = aside.name
+                log.error("Your version is saved as %s: fix it, copy it to config.yaml and restart RPIcore", aside)
+                if good:
+                    write_atomic(_USER_CFG, good_text)
+            except OSError as err:                  # a full card must not stop RPIcore from starting
+                log.error("The damaged config.yaml couldn't be put aside: %s", err)
+            return good
+        if text != good_text:
+            try:
+                write_atomic(_GOOD_CFG, text, mode=0o600)
+            except OSError as err:
+                log.warning("Could not save %s: %s", _GOOD_CFG, err)
+        return user
+
     def get(self, *keys: str, default: Any = None) -> Any:
         """Dot-path accessor:  get("modules", "network", "port")"""
         node = self._cache
@@ -152,14 +219,11 @@ class ConfigLoader:
 
     def save_user(self) -> None:
         """Persist current in-memory config to the user config file."""
-        _USER_CFG.parent.mkdir(parents=True, exist_ok=True)
         with self._save_lock:
-            # write to a temp file first so a crash never leaves a half-written config
-            tmp = _USER_CFG.with_suffix(".yaml.tmp")
             data = _diff(self._cache, getattr(self, "_base", {}) or {})
-            with open(tmp, "w", encoding="utf-8") as f:
-                yaml.safe_dump(data, f, default_flow_style=False, allow_unicode=True)
-            os.replace(tmp, _USER_CFG)
+            text = yaml.safe_dump(data, default_flow_style=False, allow_unicode=True)
+            write_atomic(_USER_CFG, text)
+            write_atomic(_GOOD_CFG, text, mode=0o600, sync=False)
         log.info("Config saved to %s", _USER_CFG)
 
     def get_module_config(self, name: str) -> dict[str, Any]:

@@ -9,11 +9,12 @@ WebUI Module v3.0
 - All API/page routes protected by auth middleware + per-IP permissions
 """
 from __future__ import annotations
-import hashlib, hmac, html as _html, ipaddress, json, os, re, queue, secrets, socket, threading, time, subprocess, mimetypes
+import hashlib, hmac, html as _html, ipaddress, json, logging, os, re, queue, secrets, socket, threading, time, subprocess, mimetypes
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, parse_qs, quote
+from rpicore.core.files import write_atomic
 from rpicore.core.http_server import LOOPBACK as _LOOPBACK, BoundedServer as _Server
 from rpicore.modules.base import BaseModule, ModuleInfo
 
@@ -21,6 +22,8 @@ try:
     from rpicore.core.logger import LOG_FILE
 except Exception:
     LOG_FILE = Path.home() / ".local/share/rpicore/logs/rpicore.log"
+
+_log = logging.getLogger("rpicore.webui")
 
 DEFAULTS: dict[str, Any] = {
     "host":          "0.0.0.0",
@@ -301,18 +304,40 @@ class IPACLManager:
 
     def __init__(self):
         self._path = Path.home() / ".config/rpicore/ip_acl.json"
+        self._good = self._path.with_name("ip_acl.json.good")      # copy from the last change of the rules
         self._lock = threading.Lock()
         self._data: dict = {}
         self._dirty = False
         self._last_save = 0.0
         self._load()
 
+    @staticmethod
+    def _read(path: Path) -> dict:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
+            raise ValueError("unexpected content")
+        return data
+
     def _load(self):
-        try:
-            if self._path.exists():
-                self._data = json.loads(self._path.read_text())
-        except Exception:
-            self._data = {}
+        self._data = {}
+        if self._path.exists():             # no file = a new installation, even if there is a copy
+            try:
+                self._data = self._read(self._path)
+                if not self._good.exists():
+                    write_atomic(self._good, json.dumps(self._data, indent=2), mode=0o600)
+            except OSError as exc:
+                _log.warning("Could not copy ip_acl.json: %s", exc)
+            except Exception as exc:
+                # A damaged list must not look like a new installation: there everyone who logs in may
+                # do everything until the first admin is chosen.
+                try:
+                    self._data = self._read(self._good)
+                    _log.error("ip_acl.json is damaged (%s), using the copy from the last change of the rules", exc)
+                except Exception:
+                    self._data = {"_meta": {"mode": "acl", "default_role": "default", "default_perms": [],
+                                            "locked": True}}
+                    _log.error("ip_acl.json is damaged (%s) and has no copy, so nobody gets any rights. To set "
+                               "them again, delete %s and restart RPIcore.", exc, self._path)
         if "_meta" not in self._data:
             self._data["_meta"] = {
                 "mode":          "acl",
@@ -330,12 +355,14 @@ class IPACLManager:
         if not force and time.time() - self._last_save < self.SAVE_INTERVAL:
             return
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(json.dumps(self._data, indent=2))
+            text = json.dumps(self._data, indent=2)
+            write_atomic(self._path, text, sync=force)
+            if force:
+                write_atomic(self._good, text, mode=0o600, sync=False)
             self._dirty = False
             self._last_save = time.time()
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.warning("Could not save ip_acl.json: %s", exc)
 
     def flush(self):
         with self._lock:
@@ -384,7 +411,7 @@ class IPACLManager:
             mode = self._mode()
             if mode in ("open", "login_only"):
                 return ALL_PERMS[:]
-            if not self.has_admin():
+            if not self.has_admin() and not self._data.get("_meta", {}).get("locked"):
                 # Bootstrap: on a fresh install nobody is admin yet, and without
                 # this a logged-in owner couldn't even open the ACL page to fix it.
                 return ALL_PERMS[:]
@@ -406,6 +433,8 @@ class IPACLManager:
             if ip not in self._data or ip == "_meta":
                 return {"ok": False, "error": "IP not found"}
             self._data[ip]["role"] = role
+            if role == "admin":
+                self._data.get("_meta", {}).pop("locked", None)
             if role == "custom" and perms is not None:
                 self._data[ip]["perms"] = [p for p in perms if p in ALL_PERMS]
             self._save()
@@ -1627,6 +1656,9 @@ class WebuiModule(BaseModule):
                "stats": stats, "advice": advice, "host": self._host_info(),
                "profile": mgr._config.get("core", "profile", default="lite"),
                "ui": mgr._config.get("ui", default={}) or {}}
+        broken = getattr(mgr._config, "broken", "")
+        if broken and (perms is None or "config" in perms):
+            out["config_broken"] = broken
         if clim and clim.get("enabled"):
             out["climate"] = clim
         ff = mgr._loaded.get("fishfeeder")
@@ -1933,9 +1965,11 @@ class WebuiModule(BaseModule):
         return {"ok": False, "error": f"unknown: {action}"}
 
     def _do_shutdown(self):
+        """"Zastavit RPIcore": the unit has Restart=on-failure, so only an exit with an error brings it
+        back, as the button promises. `systemctl stop rpicore` stops it for good."""
         time.sleep(1); mgr = self._manager
         if mgr: mgr.stop_all()
-        os._exit(0)
+        os._exit(1)
 
     def _do_restart(self):
         time.sleep(1); import sys; mgr = self._manager

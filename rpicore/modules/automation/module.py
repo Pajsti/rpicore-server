@@ -137,6 +137,7 @@ class AutomationModule(BaseModule):
             self._bus.on(ev, lambda data, rid=rule.id: self._check_event_rule(rid, data))
 
     def start(self) -> None:
+        self._setup_gpio()      # stop() released the pins; without a pull resistor a button reads as held
         self._stop_event.clear()
         t = threading.Thread(target=self._poll_loop, daemon=True, name="automation-poll")
         t.start()
@@ -201,7 +202,8 @@ class AutomationModule(BaseModule):
         pin = int(pin)
         if HAS_GPIO:
             if pin not in self._claimed_pins:
-                self._safe_setup(pin, GPIO.IN, pull_up_down=GPIO.PUD_DOWN)
+                up = any(sw.pin == pin and sw.pull == "up" for sw in self._switches.values())
+                self._safe_setup(pin, GPIO.IN, pull_up_down=GPIO.PUD_UP if up else GPIO.PUD_DOWN)
             return GPIO.input(pin)
         return 0
 
@@ -272,14 +274,7 @@ class AutomationModule(BaseModule):
         POLL = 0.05  # 50ms poll — sufficient for debounce, easier on Pi Zero CPU
         # Initialize state for each switch
         for sw in self._switches.values():
-            self._press_state[sw.pin] = {
-                "last_val":    1 if sw.pull == "up" else 0,
-                "press_count": 0,
-                "press_time":  0.0,   # time of first press in sequence
-                "last_press":  0.0,   # time of last press
-                "held":        False,
-                "hold_fired":  False,
-            }
+            self._press_state[sw.pin] = self._new_press_state(sw)
 
         while not self._stop_event.is_set():
             now = time.time()
@@ -291,6 +286,22 @@ class AutomationModule(BaseModule):
                 except Exception as e:
                     self.log.error("Switch '%s' error: %s", sw.name, e)
             self._stop_event.wait(POLL)
+
+    def _new_press_state(self, sw: PinSwitch) -> dict:
+        """Starts from what the pin really reads. A button that is down from the beginning (held, short circuit,
+        loose wire) does nothing until it is released, so its hold action can't run again after every start."""
+        try:
+            now = self.gpio_read(sw.pin)
+        except Exception:                 # reported by the loop
+            now = 1 if sw.pull == "up" else 0
+        return {
+            "last_val":    now,
+            "press_count": 0,
+            "press_time":  0.0,   # time of first press in sequence
+            "last_press":  0.0,   # time of last press
+            "held":        False,
+            "hold_fired":  False,
+        }
 
     def _process_switch(self, sw: PinSwitch, now: float) -> None:
         state = self._press_state[sw.pin]
@@ -446,11 +457,7 @@ class AutomationModule(BaseModule):
             pud = GPIO.PUD_UP if pull == "up" else GPIO.PUD_DOWN
             self._safe_setup(pin, GPIO.IN, pull_up_down=pud)
         # Add press state tracking
-        self._press_state[pin] = {
-            "last_val": 1 if pull == "up" else 0,
-            "press_count": 0, "press_time": 0.0,
-            "last_press": 0.0, "held": False, "hold_fired": False,
-        }
+        self._press_state[pin] = self._new_press_state(sw)
         self._persist_switches()
         self.log.info("Switch '%s' added (pin %d)", name, pin)
         return sw.to_dict()

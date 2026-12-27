@@ -185,7 +185,7 @@ Fish feeder relay on a GPIO pin (port of the standalone `fishfeeder` project).
 - Feeding cycle, repeated `cycles`×: ON `pulse_on_ms` → OFF `gap_ms` → ON `pulse_on_ms` → OFF `pause_ms`
 - Schedule: `feed_times: ["07:01", "18:30"]` (RPi clock / NTP), `schedule_enabled`
 - History survives restarts (`~/.local/share/rpicore/fishfeeder.json`)
-- Emits `fishfeeder.fed`; automation can trigger it with `module:fishfeeder:feed_now`
+- Emits `fishfeeder.fed`, or `fishfeeder.missed` for a planned feeding that RPIcore wasn't running for; automation can trigger it with `module:fishfeeder:feed_now`
 - Uses gpiozero (apt `python3-gpiozero`), falls back to RPi.GPIO, otherwise simulates the relay
 - Never auto-stopped by the throttle advisor
 

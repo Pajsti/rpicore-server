@@ -8,6 +8,9 @@ Krmítko pro rybičky — relé na GPIO Raspberry Pi (port standalone projektu
 - Plánované krmení podle systémového času RPi (NTP), více časů denně
 - Ruční krmení z dashboardu / automatizace (`module:fishfeeder:feed_now`)
 - Historie krmení přežije restart (~/.local/share/rpicore/fishfeeder.json)
+- Naplánované krmení proběhne nejvýš jednou, i když se RPIcore v té minutě restartuje
+  nebo se hodiny vrátí. Krmení, které propadlo, se nedohání: zapíše se do historie
+  jako „vynecháno“ a pošle se událost `fishfeeder.missed`.
 
 Bezpečnost relé:
   Pin se nastaví do stavu OFF hned v load() — ještě před startem plánovače
@@ -38,6 +41,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from rpicore.core.files import write_atomic
 from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge
 
 DEFAULTS: dict[str, Any] = {
@@ -67,6 +71,12 @@ _LIMITS = {
 _TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 _STATE_FILE = Path.home() / ".local" / "share" / "rpicore" / "fishfeeder.json"
 _HISTORY_MAX = 50
+_SLOT = "%Y-%m-%d %H:%M"      # one planned feeding; as text it also sorts by time
+_MISSED = "vynecháno"
+# The web server and the clock (NTP) come up after this module; a report sent earlier wouldn't reach the app
+# or would be about a wrong time.
+_REPORT_AFTER_S = 120
+_PLAN_KEYS = {"feed_times", "schedule_enabled", "schedule_mode", "cycle_days", "cycle_start"}
 
 
 class _Relay:
@@ -157,11 +167,17 @@ class FishfeederModule(BaseModule):
         self._abort = threading.Event()
         self._stop_event = threading.Event()
         self._sched_thread: threading.Thread | None = None
-        self._last_slot = ""          # "YYYY-MM-DD HH:MM" of last automatic feed
         self._feed_started: float | None = None
         self._feed_progress = (0, 0)  # (cycle, total)
         self._events = collections.deque(maxlen=200)
-        self._history: list[dict] = self._load_history()
+        # what survives a restart
+        self._state_lock = threading.Lock()
+        self._history: list[dict] = []
+        self._slots: list[str] = []         # planned feedings already carried out
+        self._checked = ""                  # planned feedings up to this minute are dealt with
+        self._running: dict | None = None   # feeding in progress
+        self._load_state()
+        self._cut_off, self._running = self._running, None     # RPIcore ended in the middle of it
 
     # ── lifecycle ──────────────────────────────────────────────────────────────
 
@@ -212,6 +228,9 @@ class FishfeederModule(BaseModule):
                 return {"ok": False, "error": "Krmení už běží"}
             self._feeding = True
             self._abort.clear()
+        # Saved before the relay moves: a restart from now on must not feed a second time.
+        self._running = {"ts": datetime.now().isoformat(timespec="seconds"), "source": source}
+        self._save_state()
         threading.Thread(target=self._do_feed, args=(source,),
                          daemon=True, name="fishfeeder-feed").start()
         return {"ok": True}
@@ -250,24 +269,21 @@ class FishfeederModule(BaseModule):
         finally:
             if self._relay:
                 self._relay.off()  # bezpečnostní pojistka — relé vždy skončí vypnuté
+            result = "přerušeno" if aborted else ("chyba" if error else "ok")
+            self._running = None
+            self._record(datetime.now().isoformat(timespec="seconds"), source, result, cycles)
+            self._save_state()
             with self._feed_lock:
                 self._feeding = False
             self._feed_progress = (0, 0)
             self._feed_started = None
 
-        result = "přerušeno" if aborted else ("chyba" if error else "ok")
         if error:
             self._event("err", f"Chyba při krmení: {error}")
         elif aborted:
             self._event("err", "Krmení přerušeno")
         else:
             self._event("feed", "Nakrmeno")
-        self._history.insert(0, {
-            "ts": datetime.now().isoformat(timespec="seconds"),
-            "source": source, "result": result, "cycles": cycles,
-        })
-        del self._history[_HISTORY_MAX:]
-        self._save_history()
         self._bus.emit("fishfeeder.fed", {"source": source, "result": result})
 
     def stop_feeding(self) -> dict:
@@ -299,16 +315,56 @@ class FishfeederModule(BaseModule):
     # ── scheduler ──────────────────────────────────────────────────────────────
 
     def _scheduler_loop(self) -> None:
+        started, minute = time.monotonic(), ""
         while not self._stop_event.is_set():
             now = datetime.now()
-            hm = now.strftime("%H:%M")
-            slot = now.strftime("%Y-%m-%d ") + hm
+            slot = now.strftime(_SLOT)
+            if slot != minute and time.monotonic() - started >= _REPORT_AFTER_S:
+                minute = slot
+                try:
+                    self._report_missed(now)
+                except Exception as exc:            # feeding must go on whatever happens here
+                    self.log.error("Checking for missed feedings failed: %s", exc)
+                    self._checked = ""
             if (self._config.get("schedule_enabled", True)
-                    and hm in self.times_for(now.date())
-                    and slot != self._last_slot):
-                self._last_slot = slot
+                    and slot[11:] in self.times_for(now.date())
+                    and slot not in self._slots):
+                self._slots = [*self._slots, slot][-_HISTORY_MAX:]
                 self._feed_async("automatické")
             self._stop_event.wait(1.0)
+
+    def _report_missed(self, now: datetime) -> None:
+        """Planned feedings nobody carried out, because RPIcore didn't run or the clock jumped over them.
+        They are only reported: the owner may have fed the fish by hand in the meantime."""
+        cut, self._cut_off = self._cut_off, None
+        if cut:
+            self._record(cut["ts"], cut["source"], "přerušeno", int(self._config["cycles"]))
+            self._event("err", f"Krmení z {cut['ts'][11:16]} přerušil restart nebo výpadek")
+            self._bus.emit("fishfeeder.fed", {"source": cut["source"], "result": "přerušeno"})
+        slot, last = now.strftime(_SLOT), (now - timedelta(minutes=1)).strftime(_SLOT)
+        if self._checked > (now + timedelta(days=1)).strftime(_SLOT):
+            self._checked = ""                      # the clock used to be wrong
+        missed: list[str] = []
+        if self._checked and self._config.get("schedule_enabled", True):
+            day = max(date.fromisoformat(self._checked[:10]), now.date() - timedelta(days=31))
+            while day <= now.date():
+                missed += [s for s in (f"{day} {t}" for t in self.times_for(day))
+                           if self._checked < s < slot and s not in self._slots]
+                day += timedelta(days=1)
+        first, self._checked = not self._checked, max(self._checked, last)
+        for s in missed[-5:]:                       # a long outage must not push out the real feedings
+            self._record(s.replace(" ", "T") + ":00", "automatické", _MISSED, 0)
+        if missed:
+            when = missed[-1].replace(" ", "T") + ":00"
+            self._event("err", f"Vynechaná krmení: {len(missed)}, naposledy {when[8:10]}. {when[5:7]}. {when[11:16]}")
+            self._bus.emit("fishfeeder.missed", {"count": len(missed), "last": when})
+        if missed or cut or first:
+            self._save_state()
+
+    def _plan_changed(self) -> None:
+        """The new plan says nothing about the time before now."""
+        self._checked = (datetime.now() - timedelta(minutes=1)).strftime(_SLOT)
+        self._save_state()
 
     @staticmethod
     def _norm(times) -> list[str]:
@@ -404,6 +460,7 @@ class FishfeederModule(BaseModule):
             self._config["cycle_days"] = days
         if restart_cycle or not self._config.get("cycle_start"):
             self._config["cycle_start"] = date.today().isoformat()   # today = day 1
+        self._plan_changed()
         self._persist("feed_times", "schedule_enabled", "schedule_mode",
                       "cycle_days", "cycle_start")
         self._event("sys", f"Plán krmení uložen: {self._schedule_text()}")
@@ -423,6 +480,8 @@ class FishfeederModule(BaseModule):
         return self.get_state()
 
     def _on_config_change(self, changed: dict) -> None:
+        if _PLAN_KEYS & set(changed):
+            self._plan_changed()
         if {"relay_pin", "relay_active_high"} & set(changed) and not self._feeding:
             if self._relay:
                 self._relay.close()
@@ -445,7 +504,7 @@ class FishfeederModule(BaseModule):
         cfg = self._config
         cycles = int(cfg["cycles"])
         per_cycle = 2 * int(cfg["pulse_on_ms"]) + int(cfg["gap_ms"]) + int(cfg["pause_ms"])
-        last = self._history[0] if self._history else None
+        last = next((h for h in self._history if h.get("result") != _MISSED), None)
         return {
             "feeding":          self._feeding,
             "progress":         list(self._feed_progress),
@@ -471,20 +530,30 @@ class FishfeederModule(BaseModule):
             "now":              datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
 
-    def _load_history(self) -> list[dict]:
+    def _record(self, ts: str, source: str, result: str, cycles: int) -> None:
+        self._history = [{"ts": ts, "source": source, "result": result, "cycles": cycles},
+                         *self._history][:_HISTORY_MAX]
+
+    def _load_state(self) -> None:
         try:
             data = json.loads(_STATE_FILE.read_text(encoding="utf-8"))
-            return list(data.get("history", []))[:_HISTORY_MAX]
-        except Exception:
-            return []
-
-    def _save_history(self) -> None:
-        try:
-            _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            _STATE_FILE.write_text(json.dumps({"history": self._history},
-                                              ensure_ascii=False, indent=1), encoding="utf-8")
+            self._history = list(data.get("history") or [])[:_HISTORY_MAX]
+            self._slots   = list(data.get("slots") or [])
+            self._checked = str(data.get("checked") or "")
+            self._running = data.get("running") or None
+        except FileNotFoundError:
+            pass
         except Exception as exc:
-            self.log.warning("Could not save feed history: %s", exc)
+            self.log.warning("Could not read feed history: %s", exc)
+
+    def _save_state(self) -> None:
+        with self._state_lock:
+            try:
+                write_atomic(_STATE_FILE, json.dumps(
+                    {"history": self._history, "slots": self._slots, "checked": self._checked,
+                     "running": self._running}, ensure_ascii=False, indent=1))
+            except Exception as exc:
+                self.log.warning("Could not save feed history: %s", exc)
 
     def get_status_info(self) -> dict:
         base = super().get_status_info()

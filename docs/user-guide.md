@@ -70,6 +70,8 @@ card instead. On a narrow screen (one column) nothing is shortened.
   after the cycle. The card computes how long one feeding takes.
 - **Hardware**: relay GPIO (default BCM 17 = physical pin 11), active-high, **Test relé (0,5 s)**.
 - **Historie krmení** and **Konzole** (the module's log).
+- A planned feeding runs at most once, even when RPIcore restarts in that minute. One that was due while RPIcore
+  didn't run is not made up for: the history shows it as *vynecháno* and the app sends a notification.
 
 ### Kamera
 - **Živý obraz**: live picture, *Pryč / Doma* mode (Doma = privacy, no picture), full screen, listen
@@ -93,6 +95,7 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
   controls, volume. *Hraje do:* shows where the sound really goes.
 - **Fronta** (queue), **Internetová rádia** (add your own stream URL), **Knihovna** (the MPD music
   library with search; *Pokračovat knihovnou* keeps playing after the queue ends, *Náhodně* = shuffle).
+  **Další** on the last song of the queue goes on with the next song of the library.
 - **Nastavení přehrávání** (fold-out): output (USB DAC, Bluetooth speaker), Bluetooth receiver (a phone
   plays to the Pi like to a Bluetooth speaker, see [audio-spotify.md](audio-spotify.md)), Spotify
   Connect and its engine, MPD, Google Cast receiver.

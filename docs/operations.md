@@ -44,6 +44,10 @@ A subnet router / exit node also needs IP forwarding (`/etc/sysctl.d/99-tailscal
 Anything you set yourself in the dashboard or `config.yaml` beats the profile. Settings are saved as
 your changes only, so a profile switch still takes effect.
 
+A typo in `config.yaml` doesn't lose anything. RPIcore goes on with the last settings it could read
+(`config.yaml.good`), keeps your version as `config.yaml.broken-<date>` and shows a warning on the overview. Fix
+that file, copy it back to `config.yaml` and restart RPIcore. For the default settings delete `config.yaml`.
+
 ## Configuration
 
 ```
@@ -157,6 +161,8 @@ What worked when moving a Pi Zero 2 W to a faster card:
 - A login from an unknown address gets only the default rights. Give the address a role in the access list for more.
 - Under your own local domain, add it to `webui.trusted_domains` (e.g. `["home.example"]`), otherwise admin
   devices are asked for the password there (protection against DNS rebinding).
+- A damaged access list (`ip_acl.json`, e.g. after a power cut) is replaced by the copy from the last change of the
+  rules. Without a copy nobody gets any rights; delete the file and restart RPIcore to set them again.
 - 5 wrong passwords lock an address for a minute, 30 from the whole internet lock public logins for up to
   5 minutes. Home devices are not affected. The default password never works from the internet.
   A gateway with its own password counts separately.
@@ -166,6 +172,8 @@ What worked when moving a Pi Zero 2 W to a faster card:
 
 ## Stopping and the camera watchdog
 
+- **Systém › Zastavit RPIcore** ends the service with an error code on purpose: systemd then starts it again after
+  10 s. `sudo systemctl stop rpicore` stops it for good.
 - `systemctl stop|restart rpicore` stops the modules in order. If one hangs, the service exits by itself after
   25 s and the log shows where each thread was (`journalctl -u rpicore`, "Shutdown is stuck").
 - No picture from the camera for `camera.stall_timeout` seconds (10; 20 for the first picture) restarts ffmpeg,
