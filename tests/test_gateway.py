@@ -1,7 +1,8 @@
 """The door for the internet to the start page, Pi-hole and WLED. Run: python -m unittest discover tests"""
-import http.client, json, socket, sys, threading, unittest
+import http.client, json, re, socket, sys, tempfile, threading, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_webui_auth as A                                    # noqa: E402  (sets a temporary HOME first)
@@ -124,6 +125,28 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.req(self.portal, "/rpicore-portal.js", Cookie=cookie).status, 404)
         self.assertEqual(self.req(self.portal, "/gate/logout", "POST", b"", Cookie=cookie).status, 200)
         self.assertEqual(self.req(self.wled, "/json/info", Cookie=cookie).status, 401)
+
+    def test_start_page_pictures(self):
+        cookie = self.login()[1]
+        own = lambda html: {u for u in re.findall(r'(?:src|href)="(/[^"]+\.png)"', html)}
+        pics = own(self.req(self.portal, "/", Cookie=cookie).text)
+        self.assertIn("/rpicore-icons/wled.png", pics)
+        for u in pics:                                          # from the internet RPIcore serves them itself
+            c = http.client.HTTPConnection("127.0.0.1", self.portal, timeout=10)
+            c.request("GET", u, headers={**PUBLIC, "Cookie": cookie}); r = c.getresponse()
+            self.assertEqual((r.status, r.headers["Content-Type"], r.read()[:4]), (200, "image/png", b"\x89PNG"), u); c.close()
+        for u in ("/rpicore-icons/../module.py", "/rpicore-icons/x.png", "/rpicore-icons/", "/rpicore-icons"):
+            self.assertEqual(self.req(self.portal, u, Cookie=cookie).status, 404, u)
+        self.assertEqual(self.req(self.portal, "/rpicore-icons/wled.png").status, 401)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(W, "_PORTAL_ROOT", Path(d)):
+            old = Path(d, "admin/img/rpicore/icon-192.png"); old.parent.mkdir(parents=True); old.write_bytes(b"x")
+            Path(d, "index.html").write_text("<!-- rpicore-portal v6 --> /admin/img/rpicore/icon-192.png")
+            self.ui.create_portal_page(overwrite=False)         # what a start of RPIcore does
+            page = Path(d, "index.html").read_text(encoding="utf-8")
+            self.assertEqual(len(own(page)), 4)
+            for u in own(page):                                 # at home Pi-hole's web server serves them …
+                self.assertTrue(Path(d, u[1:]).is_file(), u); self.assertFalse(u.startswith("/admin/"), u)
+            self.assertFalse(old.exists())                      # … but nothing of ours is in Pi-hole's own folder
 
     def test_home_is_not_asked(self):
         home = {"X-Forwarded-For": "100.70.1.2", "Host": HOST}

@@ -90,6 +90,8 @@ class _Gate(BaseHTTPRequestHandler):
         if self.target == "portal":
             if path == "/":
                 return self._send(200, "text/html; charset=utf-8", self._portal().encode(), nocache=True)
+            if path.startswith(f"/{W._PORTAL_ICON_DIR}/") and path.split("/", 2)[2] in W._PORTAL_ICONS:
+                return self._send(200, "image/png", (W._ICON_DIR / path.split("/")[2]).read_bytes(), cache=True)
             if path.split("/")[1] not in ("admin", "api"):
                 return self._refuse(404, "Not found")
         return self._tunnel_ws() if ws and self.target == "wled" else self._proxy()
@@ -147,7 +149,6 @@ class _Gate(BaseHTTPRequestHandler):
                "onclick=\"fetch('/gate/logout',{method:'POST'}).then(()=>location.reload())\">Odhlásit</button></p>\n")
         end = '</div>\n<script src="/rpicore-portal.js"></script>'
         html = html.replace(end, ("" if self._login_free() else out) + "</div>")
-        html = html.replace("/admin/img/rpicore/icon-192.png", "/icon-192.png")      # there even without Pi-hole
         return html.replace("<!--I18N-->", W._i18n_scripts(html))
 
     # ── forwarding ────────────────────────────────────────────────────────────

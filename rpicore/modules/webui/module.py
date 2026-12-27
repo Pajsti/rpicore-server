@@ -497,12 +497,15 @@ def _icon_bytes(url_path: str) -> bytes | None:
 
 # The portal on port 80 is served by Pi-hole's FTL webserver. Its CSP forbids
 # inline scripts and data: images, so the icon and the link script are real
-# files (FTL serves them once webserver.serve_all is on).
-_PORTAL_ICON_DIR = "admin/img/rpicore"
+# files (FTL serves them once webserver.serve_all is on). Not under /admin: that is
+# Pi-hole's git checkout and `pihole -up` deletes foreign files there.
+_PORTAL_ROOT = Path("/var/www/html")
+_PORTAL_ICON_DIR = "rpicore-icons"
+_PORTAL_ICONS = ("icon-192.png", "favicon-48.png", "apple-touch-icon.png", "wled.png")
 _PORTAL_ICON_LINKS = (
-    '<link rel="icon" type="image/png" sizes="192x192" href="/admin/img/rpicore/icon-192.png">'
-    '<link rel="icon" type="image/png" sizes="48x48" href="/admin/img/rpicore/favicon-48.png">'
-    '<link rel="apple-touch-icon" href="/admin/img/rpicore/apple-touch-icon.png">'
+    '<link rel="icon" type="image/png" sizes="192x192" href="/rpicore-icons/icon-192.png">'
+    '<link rel="icon" type="image/png" sizes="48x48" href="/rpicore-icons/favicon-48.png">'
+    '<link rel="apple-touch-icon" href="/rpicore-icons/apple-touch-icon.png">'
 )
 
 
@@ -616,7 +619,7 @@ document.getElementById('f').addEventListener('submit',async e=>{
 </html>"""
 
 _PORTAL_HTML_TEMPLATE = """<!DOCTYPE html>
-<!-- rpicore-portal v6 -->
+<!-- rpicore-portal v7 -->
 <html lang="cs">
 <head>
 <meta charset="UTF-8">
@@ -650,13 +653,13 @@ body{{background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;mi
 <!--LANG_BTN-->
 <div class="wrap">
   <div class="logo">
-    <img src="/admin/img/rpicore/icon-192.png" alt="">
+    <img src="/rpicore-icons/icon-192.png" alt="">
     <h1>RPIcore</h1>
     <p>Domácí server · {hostname}</p>
   </div>
   <div class="grid">
     <a class="card rc" id="rc-link" href="{rpicore_url}">
-      <div class="card-icon"><img src="/admin/img/rpicore/icon-192.png" alt=""></div>
+      <div class="card-icon"><img src="/rpicore-icons/icon-192.png" alt=""></div>
       <h2>RPIcore</h2>
       <p>Dashboard, krmítko, kamera, média</p>
     </a>
@@ -666,7 +669,7 @@ body{{background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;mi
       <p>DNS blokování reklam</p>
     </a>
     <a class="card wl" href="{wled_url}">
-      <div class="card-icon"><img src="/admin/img/rpicore/wled.png" alt=""></div>
+      <div class="card-icon"><img src="/rpicore-icons/wled.png" alt=""></div>
       <h2>WLED</h2>
       <p>LED pásek</p>
     </a>
@@ -2154,18 +2157,15 @@ class WebuiModule(BaseModule):
             self.log.warning("Pi-hole serve_all: %s", exc)
 
     def _write_portal_icons(self, webroot: Path) -> None:
-        """Copy the favicon next to Pi-hole's own images so the portal can use it."""
-        admin = webroot / "admin"
-        if not admin.is_dir():
-            return
         dest = webroot / _PORTAL_ICON_DIR
         try:
             dest.mkdir(parents=True, exist_ok=True)
-            for name in ("icon-192.png", "favicon-48.png", "apple-touch-icon.png", "wled.png"):
+            for name in _PORTAL_ICONS:
                 src = _ICON_DIR / name
                 if src.is_file():
                     (dest / name).write_bytes(src.read_bytes())
                     (dest / name).chmod(0o644)
+                (webroot / "admin/img/rpicore" / name).unlink(missing_ok=True)       # older versions
         except OSError as exc:
             self.log.warning("Portal icons: %s", exc)
 
@@ -2179,7 +2179,7 @@ class WebuiModule(BaseModule):
             https = code == 0 and any(k.endswith(":8443") for k in json.loads(out).get("Web") or {})
         except (ValueError, AttributeError):
             https = False
-        js = Path("/var/www/html/rpicore-portal.js")
+        js = _PORTAL_ROOT / "rpicore-portal.js"
         if js.parent.exists():
             js.write_text(_PORTAL_JS.format(port=self._config["port"], https=str(https).lower()))
         return https
@@ -2191,7 +2191,7 @@ class WebuiModule(BaseModule):
                               str(self._config.get("wled_url") or "").strip())
         i18n_js = _i18n_file(html)
         html = html.replace("<!--I18N-->", '<script src="/rpicore-i18n.js"></script>' if i18n_js else "")
-        dest   = Path("/var/www/html/index.html")
+        dest   = _PORTAL_ROOT / "index.html"
         try:
             if not dest.parent.exists():
                 return ""          # no web server installed — nothing to do
@@ -2201,11 +2201,11 @@ class WebuiModule(BaseModule):
             (dest.parent / "rpicore-i18n.js").write_text(i18n_js, encoding="utf-8")
             self._pihole_serve_all()
             # starší vygenerovanou stránku (bez „v6“) při startu nahradit novou verzí
-            if not overwrite and dest.exists() and "rpicore-portal v6" in dest.read_text(errors="replace"):
+            if not overwrite and dest.exists() and "rpicore-portal v7" in dest.read_text(errors="replace"):
                 return str(dest)
             if not overwrite and dest.exists() and "rpicore-portal" not in dest.read_text(errors="replace"):
                 return str(dest)          # cizí stránka – nepřepisovat
-            dest.write_text(html)
+            dest.write_text(html, encoding="utf-8")
             self.log.info("Portal page written → %s", dest)
             return str(dest)
         except PermissionError:
