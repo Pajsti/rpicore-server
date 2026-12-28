@@ -231,7 +231,7 @@ rpicore shell
 » restart media
 
 # Radio
-» media radio play "BBC Radio 1"
+» media radio play "Radio Paradise"
 
 # Volume
 » media volume 70

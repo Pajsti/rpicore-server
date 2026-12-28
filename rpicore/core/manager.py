@@ -55,6 +55,8 @@ class ModuleManager:
         self._bus.on("_core.module_config_changed", self._on_module_config_changed)
         self._bus.on("_core.get_loaded_modules", self._on_get_loaded_modules)
         self._bus.on("_core.call_module",        self._on_call_module)
+        self._bus.on("_core.check_call",         self._on_check_call)
+        self._bus.on("_core.get_setting",        self._on_get_setting)
 
     def _on_call_module(self, data: dict) -> None:
         """Handle `module:<name>:<method>` actions (automation rules, switches)."""
@@ -72,6 +74,21 @@ class ModuleManager:
                 log.warning("call_module: '%s.%s' not available", name, method)
         except Exception as exc:
             log.error("call_module %s.%s failed: %s", name, method, exc)
+
+    def _on_check_call(self, data: dict) -> None:
+        """Could `module:<name>:<method>` ever work? data["ok"] says so; used before a rule is saved."""
+        name, method = data.get("module", ""), data.get("method", "")
+        inst = self._loaded.get(name)
+        cls = type(inst) if inst else _discover_module_class(name) if name in self.available_modules() else None
+        data["ok"] = cls is not None and (method in ("start", "stop", "restart", "enable", "disable")
+                                          or not method.startswith("_") and callable(getattr(cls, method, None)))
+
+    def _on_get_setting(self, data: dict) -> None:
+        name = data.get("module", "")
+        inst = self._loaded.get(name)
+        cfg = inst._config if inst else self._config.get_module_config(name)
+        if inst or cfg.get("auto_start"):
+            data["value"] = cfg.get(data.get("key"), data.get("default"))
 
     def _on_stop_module(self, data: dict) -> None:
         name   = data.get("module", "")
@@ -236,8 +253,32 @@ class ModuleManager:
 
     # ── config ─────────────────────────────────────────────────────────────────
 
+    def check_config(self, name: str, changed: dict) -> None:
+        """Raise ValueError when the module couldn't work with these settings ({"dotted.key": value})."""
+        flat: dict = {}
+
+        def add(prefix: str, values: dict) -> None:
+            for k, v in values.items():
+                flat[prefix + k] = v
+                if isinstance(v, dict):
+                    add(f"{prefix}{k}.", v)
+        add("", changed)
+        inst = self._loaded.get(name)
+        cls = type(inst) if inst else _discover_module_class(name)
+        if cls is None:
+            return
+        cls.check_limits(flat)
+        if inst is None:
+            try:                                        # never started, it only answers the question
+                inst = cls(config=self._config.get_module_config(name), event_bus=self._bus)
+            except Exception as exc:                    # broken stored settings: let them be repaired
+                log.debug("Settings of '%s' can't be checked: %s", name, exc)
+                return
+        inst.check_config(flat)
+
     def configure(self, name: str, key: str, value) -> None:
         inst = self._require(name)
+        self.check_config(name, {key: value})
         inst.configure({key: value})
         self._config.set("modules", name, key, value)
         self._config.save_user()

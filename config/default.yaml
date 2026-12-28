@@ -125,12 +125,12 @@ modules:
       backend: alsa
       binary: librespot
     radio_stations:
-      - name: "BBC Radio 1"
-        url: "http://stream.live.vc.bbcmedia.co.uk/bbc_radio_one"
-      - name: "BBC Radio 4"
-        url: "http://stream.live.vc.bbcmedia.co.uk/bbc_radio_fourfm"
-      - name: "Jazz FM"
-        url: "http://media-ice.musicradio.com/JazzFMMP3"
+      - name: "Radio Paradise"
+        url: "http://stream.radioparadise.com/mp3-128"
+      - name: "Radiožurnál"
+        url: "https://rozhlas.stream/radiozurnal_mp3_128.mp3"
+      - name: "Vltava"
+        url: "https://rozhlas.stream/vltava_mp3_128.mp3"
     usb_dac:
       enabled: false
       card: ""

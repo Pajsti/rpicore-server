@@ -101,6 +101,7 @@ class FakeCamera:
                 self._frame_seq += 1; self._new_frame.notify_all()
             self.q.put(b"mp3")
 
+    def wait_picture(self, timeout=0): return True
     def audio_subscribe(self): return self.q
     def audio_unsubscribe(self, q): pass
 

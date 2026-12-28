@@ -61,10 +61,9 @@ DEFAULTS: dict[str, Any] = {
         },
     },
     "radio_stations": [
-        {"name": "BBC Radio 1",    "url": "http://stream.live.vc.bbcmedia.co.uk/bbc_radio_one"},
-        {"name": "BBC Radio 4",    "url": "http://stream.live.vc.bbcmedia.co.uk/bbc_radio_fourfm"},
-        {"name": "Cesky rozhlas", "url": "https://rs.radioCZ.cz/cr/radiozurnal/mp3/128"},
-        {"name": "Jazz FM",        "url": "http://media-ice.musicradio.com/JazzFMMP3"},
+        {"name": "Radio Paradise", "url": "http://stream.radioparadise.com/mp3-128"},
+        {"name": "Radiožurnál",    "url": "https://rozhlas.stream/radiozurnal_mp3_128.mp3"},
+        {"name": "Vltava",         "url": "https://rozhlas.stream/vltava_mp3_128.mp3"},
     ],
     "volume": 80,
     "usb_dac": {
@@ -98,6 +97,24 @@ DEFAULTS: dict[str, Any] = {
 
 _CONTROL = re.compile(r"[\x00\r\n]")      # ends a command of the MPD protocol
 
+# a part of MPD's answer → what the user reads instead of it
+_MPD_ERRORS = (
+    ("outputs are disabled",   "Zvukový výstup teď není dostupný (odpojený reproduktor nebo DAC)"),
+    ("not playing",            "Teď nic nehraje"),
+    ("bad song index",         "Tahle skladba už ve frontě není"),
+    ("no such directory",      "Soubor v knihovně není, zkus ji přeskenovat"),
+    ("no such song",           "Soubor v knihovně není, zkus ji přeskenovat"),
+    ("no such playlist",       "Takový playlist neexistuje"),
+    ("unsupported uri scheme", "Takovou adresu přehrávač neumí"),
+)
+
+
+class MPDError(RuntimeError):
+    """MPD refused a command: the text is for the user, .raw is what MPD answered."""
+    def __init__(self, raw: str):
+        self.raw = raw
+        super().__init__(next((text for part, text in _MPD_ERRORS if part in raw.lower()), f"MPD: {raw}"))
+
 
 class _MPDClient:
     def __init__(self, host="localhost", port=6600, timeout=5.0):
@@ -130,7 +147,7 @@ class _MPDClient:
         while True:
             line = self._readline()
             if line.startswith("OK"):    break
-            if line.startswith("ACK"):   raise RuntimeError(f"MPD: {line}")
+            if line.startswith("ACK"):   raise MPDError(line)
             lines.append(line)
         return lines
 
@@ -245,6 +262,23 @@ class MediaModule(BtReceiverMixin, BaseModule):
         description="MPD + USB DAC + Bluetooth speaker + radio + Spotify",
         requires_packages=["mpd", "alsa-utils", "bluez", "bluez-tools"],
     )
+    LIMITS = {
+        "volume":             ("Hlasitost", 0, 100),
+        "mpd.port":           ("Port MPD", 1, 65535),
+        "cast_receiver.port": ("Port přijímače", 1, 65535),
+    }
+
+    def check_config(self, changed):
+        self._check_mac(changed.get("bluetooth.mac"))
+        self._check_port(changed.get("mpd.port"))
+        folder = changed.get("mpd.music_dir")
+        if folder and folder != self._config["mpd"].get("music_dir") and not Path(folder).expanduser().is_dir():
+            raise ValueError("Složka s hudbou neexistuje")
+
+    @staticmethod
+    def _check_mac(mac):
+        if mac and not re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", str(mac).strip()):
+            raise ValueError("MAC adresu zadej jako AA:BB:CC:DD:EE:FF")
 
     def __init__(self, config, event_bus):
         super().__init__(deep_merge(DEFAULTS, config), event_bus)
@@ -684,6 +718,7 @@ class MediaModule(BtReceiverMixin, BaseModule):
         mac = (mac or cfg.get("mac", "")).strip().upper()
         if not mac:
             raise ValueError("Zadej MAC adresu reproduktoru")
+        self._check_mac(mac)
         # restart wireplumber first to ensure A2DP profile is loaded
         try:
             self._wp_restart()
@@ -905,8 +940,11 @@ class MediaModule(BtReceiverMixin, BaseModule):
                 try:
                     self._mpd.connect()
                     return fn(*args)
+                except RuntimeError:
+                    raise
                 except Exception as e:
-                    raise RuntimeError(f"MPD command failed: {e}")
+                    self.log.debug("MPD: %s", e)
+                    raise RuntimeError("MPD neodpovídá") from e
 
     def _ensure_outputs(self):
         for out in self._mpd.outputs():
@@ -919,7 +957,7 @@ class MediaModule(BtReceiverMixin, BaseModule):
         try:
             return self._cmd(fn, *args)
         except RuntimeError as exc:
-            if "outputs are disabled" not in str(exc):
+            if "outputs are disabled" not in getattr(exc, "raw", ""):
                 raise
             self.log.warning("MPD: all outputs disabled — re-enabling and retrying")
             self._cmd(self._ensure_outputs)
@@ -932,6 +970,12 @@ class MediaModule(BtReceiverMixin, BaseModule):
             return r
 
     def play(self):
+        st = self._cmd(self._mpd.status)
+        if st.get("playlistlength") == "0":            # nothing to go on with
+            nxt = self._next_library_file("", st.get("random") == "1") if self.get_autoplay() else None
+            if not nxt:
+                raise RuntimeError("Fronta je prázdná, vyber skladbu nebo rádio")
+            self._cmd(self._mpd.add, nxt)
         self._cmd_play(self._mpd.play)
 
     def pause(self):
@@ -1327,6 +1371,8 @@ class MediaModule(BtReceiverMixin, BaseModule):
         for st in self._config.get("radio_stations", []):
             if st["name"].lower() == name_or_url.lower():
                 url = st["url"]; break
+        if "://" not in str(url):
+            raise ValueError("Taková stanice v seznamu není")
         self._cmd(self._mpd.clear)
         self._cmd(self._mpd.add, url)
         self._cmd_play(self._mpd.play)
@@ -1335,12 +1381,13 @@ class MediaModule(BtReceiverMixin, BaseModule):
 
     def list_radio(self):    return list(self._config.get("radio_stations", []))
     def add_radio(self, name, url):
-        if not name or not str(url).startswith(("http://", "https://")):
+        name, url = str(name or "").strip(), str(url or "").strip()
+        if not name or not url.startswith(("http://", "https://")):
             raise ValueError("Zadej název a URL začínající http(s)://")
         stations = self._config.setdefault("radio_stations", [])
-        # don't add duplicates
-        if not any(s["name"] == name for s in stations):
-            stations.append({"name": name, "url": url})
+        if any(s["name"].lower() == name.lower() for s in stations):      # they are played and removed by name
+            raise ValueError("Stanice s tímhle názvem už v seznamu je")
+        stations.append({"name": name, "url": url})
         self._bus.emit("_core.module_config_changed",
                        {"module": "media", "config": self._config})
         return list(stations)
@@ -1895,8 +1942,6 @@ class MediaModule(BtReceiverMixin, BaseModule):
     def _start_cast_receiver(self):
         """Start go2rtc as a Google Cast receiver."""
         cfg = self._config.get("cast_receiver", {})
-        if not cfg.get("enabled"):
-            return
         import os, shutil
         binary = shutil.which("go2rtc") or "/usr/local/bin/go2rtc"
         if not os.path.exists(binary):
@@ -1944,9 +1989,15 @@ class MediaModule(BtReceiverMixin, BaseModule):
         }
 
     def cast_receiver_start(self):
-        self._config.setdefault("cast_receiver", {})["enabled"] = True
-        self._persist("cast_receiver")
+        if not self.cast_receiver_status()["installed"]:
+            raise RuntimeError("Přijímač potřebuje program go2rtc, který není nainstalovaný")
         self._start_cast_receiver()
+        time.sleep(1)
+        if not self.cast_receiver_status()["running"]:
+            self.log.error("go2rtc ended right away (rc=%s)", self._go2rtc_proc.returncode)
+            raise RuntimeError("Přijímač se nespustil")
+        self._config.setdefault("cast_receiver", {})["enabled"] = True      # only when it works
+        self._persist("cast_receiver")
         return self.cast_receiver_status()
 
     def cast_receiver_stop(self):

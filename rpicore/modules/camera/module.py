@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from rpicore.core.http_server import BoundedServer
-from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge
+from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge, num
 from rpicore.modules.camera.saver import LowStream
 from rpicore.modules.camera.zones import ZoneDetector, clean_zones
 
@@ -111,6 +111,8 @@ DEFAULTS: dict[str, Any] = {
 
 _MAX_BUF = 8 * 1024 * 1024
 STREAM_BUF = 96 * 1024      # socket buffer of the live stream (one or two frames)
+STALE_S = 10                # a picture older than this is from before the camera was unplugged
+_NO_PICTURE = "Kamera teď nemá obraz (režim Doma nebo nepřipojená)"
 
 
 class _ThreadHTTP(BoundedServer):
@@ -143,8 +145,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         self.connection.settimeout(60)       # a viewer that stopped reading
         if p in ("/stream", "/"):
-            if self.cam._mode == "home":
-                self.send_error(503, "Camera inactive (home mode)")
+            if self.cam._mode == "home" or not self.cam.wait_picture(8):
+                self.send_error(503, "No picture")
                 return
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
@@ -180,9 +182,8 @@ class _Handler(BaseHTTPRequestHandler):
                 pass
 
         elif p == "/snapshot":
-            with self.cam._lock:
-                data = self.cam._latest_jpeg
-            if data:
+            data = self.cam._latest_jpeg
+            if data and self.cam.wait_picture(0):
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
                 self.send_header("Content-Length", str(len(data)))
@@ -210,6 +211,24 @@ class CameraModule(BaseModule):
         description="MJPEG stream + recording + motion detection",
         requires_packages=["ffmpeg"],
     )
+    LIMITS = {
+        "device":             ("Zařízení (/dev/videoX)", 0, 63),
+        "stream_port":        ("Port streamu", 1, 65535),
+        "fps":                ("FPS záznamu", 1, 60),
+        "preview_fps":        ("FPS náhledu", 1, 60),
+        "segment_minutes":    ("Délka segmentu (min)", 1, 1440),
+        "retention_days":     ("Mazat po (dnech)", 0, 3650),
+        "motion.sensitivity": ("Citlivost", 1, 100),
+        "motion.cooldown":    ("Prodleva mezi upozorněními (s)", 1, 86400),
+        "clips.pre_seconds":  ("Klip — sekund před", 0, 60),        # kept in RAM
+        "clips.post_seconds": ("Klip — sekund po", 1, 120),
+        "clips.max_seconds":  ("Nejdelší klip (s)", 1, 3600),
+        "clips.fps":          ("FPS klipu", 1, 60),
+        "audio.gain":         ("Citlivost mikrofonu", 0, 100),
+    }
+
+    def check_config(self, changed: dict) -> None:
+        self._check_port(changed.get("stream_port"))
 
     def __init__(self, config: dict, event_bus) -> None:
         merged = deep_merge(DEFAULTS, config)
@@ -223,6 +242,7 @@ class CameraModule(BaseModule):
         self._latest_jpeg: bytes | None     = None
         self._prev_jpeg: bytes | None       = None
         self._last_frame_time: float | None = None
+        self._waiting_since: float          = time.monotonic()      # for the first picture
         self._ffmpeg_proc                   = None
         self._stalls: int                   = 0      # restarts in a row because of no picture
         self._stall_count: int              = 0      # the same since the start (status)
@@ -285,6 +305,7 @@ class CameraModule(BaseModule):
     def start(self) -> None:
         self._stop_event.clear()
         self._mode = self._config.get("mode", "away")
+        self._waiting_since = time.monotonic()
         self._start_http_server()
 
         t = threading.Thread(target=self._capture_loop, daemon=True, name="camera-capture")
@@ -316,14 +337,25 @@ class CameraModule(BaseModule):
         for t in self._threads:
             t.join(timeout=3)
         self._threads.clear()
+        self._drop_picture()              # after a restart it would still count as a fresh one
         self.log.info("Camera stopped")
+
+    def _drop_picture(self) -> None:
+        """The camera is off: forget the last picture and sound."""
+        with self._lock:
+            self._latest_jpeg = None
+            self._last_frame_time = None
+            self._frame_seq += 1
+            self._new_frame.notify_all()     # ends running streams
+        self._ring.clear()
+        self._aring.clear()
 
     # ── HTTP server ────────────────────────────────────────────────────────────
 
     def _start_http_server(self) -> None:
         handler = type("H", (_Handler,), {"cam": self})
         host = self._config.get("stream_host", "0.0.0.0")
-        port = self._config.get("stream_port", 8080)
+        port = int(num(self._config.get("stream_port"), 8080))
         try:
             self._server = _ThreadHTTP((host, port), handler)
             t = threading.Thread(target=self._server.serve_forever, daemon=True, name="camera-http")
@@ -510,6 +542,7 @@ class CameraModule(BaseModule):
         # After an unclean restart the webcam may accept ffmpeg but send nothing usable: ffmpeg then
         # runs forever without output. Opening the device again helps.
         limit = float(self._config.get("stall_timeout", 10) or 0)
+        stalls = self._stalls
         last = time.monotonic() + 10       # the first picture may take longer
         fd = proc.stdout.fileno()
 
@@ -561,6 +594,8 @@ class CameraModule(BaseModule):
                 self._check_motion(frame)
                 last = time.monotonic()
 
+        if not frames and self._stalls == stalls and self._mode != "home":
+            self._stalls += 1              # ffmpeg gave up at once (camera busy or broken): try it less and less often
         self._stop_zones()
         self._kill_ffmpeg()
         self._current_rec = None
@@ -654,7 +689,12 @@ class CameraModule(BaseModule):
     # ── clips (pre-buffered video) ─────────────────────────────────────────────
 
     def _clip_cfg(self) -> dict:
-        return {**DEFAULTS["clips"], **(self._config.get("clips") or {})}
+        """The clip settings, within the limits even when config.yaml says otherwise."""
+        given, out = self._config.get("clips") or {}, {}
+        for k, default in DEFAULTS["clips"].items():
+            v = num(given.get(k, default), default, *self.LIMITS[f"clips.{k}"][1:])
+            out[k] = int(v) if v == int(v) else v
+        return out
 
     def _clip_feed(self, frame: bytes) -> None:
         c = self._clip_cfg()
@@ -690,11 +730,15 @@ class CameraModule(BaseModule):
                 return self._clip_path
             ring = list(self._ring)
             pre = [f for _, f in ring]
-            if not pre:
-                raise RuntimeError("Kamera teď nemá obraz (režim Doma nebo nepřipojená)")
+            if not pre or now - ring[-1][0] > STALE_S:
+                raise RuntimeError(_NO_PICTURE)
             rec_dir = Path(self._config.get("record_dir", "~/recordings")).expanduser()
             rec_dir.mkdir(parents=True, exist_ok=True)
-            path = rec_dir / f"clip_{datetime.now():%Y%m%d_%H%M%S}.mkv"
+            # Named after the moment it was triggered, the picture starts before that. The app counts
+            # with the usual 15 s, anything else is in the name.
+            before = round(now - ring[0][0])
+            tail = "" if before == DEFAULTS["clips"]["pre_seconds"] else f"_pre{before}"
+            path = rec_dir / f"clip_{datetime.now():%Y%m%d_%H%M%S}{tail}.mkv"
             self._clip_q = queue.Queue()
             # real rate of the kept frames (a webcam often delivers fewer fps
             # than configured) — muxing at the nominal rate would play too fast
@@ -772,6 +816,10 @@ class CameraModule(BaseModule):
                     fps = real_fps
             if audio:
                 self._mux_audio(tmp, b"".join(audio))
+            if t_last > t_first:                       # the app takes the end of the clip from it
+                end = time.time() - (time.monotonic() - t_last)
+                with contextlib.suppress(OSError):
+                    os.utime(tmp, (end, end))
             tmp.rename(path)
             secs = round(frames / fps, 1)
             self.log.info("Clip saved (%s, %s s) → %s", reason, secs, path)
@@ -1010,12 +1058,9 @@ class CameraModule(BaseModule):
         """Start a manual recording from the live preview frames."""
         with self._manual_rec_lock:
             if self._manual_rec_proc and self._manual_rec_proc.poll() is None:
-                raise RuntimeError("Manual recording already running")
-            if self._mode == "home":
-                raise RuntimeError("Camera is in home mode (inactive)")
-            with self._lock:
-                if self._latest_jpeg is None:
-                    raise RuntimeError("No frames yet — is the camera streaming?")
+                raise RuntimeError("Nahrávání už běží")
+            if not self.wait_picture():
+                raise RuntimeError(_NO_PICTURE)
 
             pfps = max(int(self._config.get("preview_fps", 5)), 1)
             rec_dir = Path(self._config.get("record_dir", "~/recordings")).expanduser()
@@ -1096,15 +1141,21 @@ class CameraModule(BaseModule):
 
     # ── snapshot ───────────────────────────────────────────────────────────────
 
+    def wait_picture(self, timeout: float = 0) -> bool:
+        """Does the camera deliver a picture now (or within *timeout* s)? The last one from before it was
+        unplugged doesn't count."""
+        with self._new_frame:
+            return self._new_frame.wait_for(lambda: self._latest_jpeg is not None and self._last_frame_time is not None
+                                            and time.monotonic() - self._last_frame_time < STALE_S, timeout)
+
     def take_snapshot(self, path: str | None = None) -> str:
         """Save current frame as JPEG to snapshot_dir."""
+        data = self._latest_jpeg
+        if not data or not self.wait_picture():
+            raise RuntimeError(_NO_PICTURE)
         snap_dir = Path(self._config.get("snapshot_dir", "~/snapshots")).expanduser()
         snap_dir.mkdir(parents=True, exist_ok=True)
         fname = path or str(snap_dir / f"snap_{datetime.now():%Y%m%d_%H%M%S}.jpg")
-        with self._lock:
-            data = self._latest_jpeg
-        if not data:
-            raise RuntimeError("No frame available")
         Path(fname).write_bytes(data)
         self.log.info("Snapshot saved → %s", fname)
         return fname
@@ -1114,6 +1165,8 @@ class CameraModule(BaseModule):
     def set_mode(self, mode: str) -> None:
         if mode not in ("home", "away"):
             raise ValueError(f"Invalid mode: {mode!r}")
+        if mode != self._mode:
+            self._waiting_since = time.monotonic()
         old, self._mode = self._mode, mode
         self._config["mode"] = mode
         self._persist("mode")
@@ -1122,13 +1175,7 @@ class CameraModule(BaseModule):
         if mode == "home":
             self._kill_ffmpeg()
             self._kill_audio()          # the microphone goes off with the picture
-            with self._lock:
-                self._latest_jpeg = None
-                self._last_frame_time = None
-                self._frame_seq += 1
-                self._new_frame.notify_all()     # ends running streams
-            self._ring.clear()
-            self._aring.clear()
+            self._drop_picture()
 
     def get_mode(self) -> str:
         return self._mode
@@ -1139,6 +1186,25 @@ class CameraModule(BaseModule):
         return new
 
     # ── status ─────────────────────────────────────────────────────────────────
+
+    def live_state(self) -> dict:
+        """What the overview needs; cheap, it is asked for every few seconds."""
+        last = self._last_frame_time
+        return {"mode": self._mode, "is_recording": self.is_recording(),
+                "frame_age_s": round(time.monotonic() - last, 1) if last is not None else None,
+                "problem": self._picture_problem()}
+
+    def _picture_problem(self) -> str | None:
+        """Why there is no picture although there should be one, for the user."""
+        if self._mode == "home":
+            return None
+        last = self._last_frame_time
+        quiet = time.monotonic() - (self._waiting_since if last is None else last)
+        dev = f"/dev/video{self._config.get('device', 0)}"
+        if quiet > 3 and not Path(dev).exists():
+            return f"Kamera {dev} není připojená"
+        # the first picture after a start may take longer
+        return "Kamera teď neposílá obraz" if quiet > (20 if last is None else 10) else None
 
     def get_status_info(self) -> dict:
         base = super().get_status_info()

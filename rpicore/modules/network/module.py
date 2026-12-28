@@ -50,6 +50,10 @@ class NetworkModule(BaseModule):
         description="Pi-hole DNS + WireGuard VPN + WiFi hotspot",
         requires_packages=["wireguard", "hostapd", "dnsmasq"],
     )
+    LIMITS = {
+        "vpn.port":        ("Port VPN", 1, 65535),
+        "hotspot.channel": ("Kanál hotspotu", 1, 13),
+    }
 
     def __init__(self, config: dict, event_bus) -> None:
         super().__init__(deep_merge(DEFAULTS, config), event_bus)
@@ -58,6 +62,63 @@ class NetworkModule(BaseModule):
         self._vpn_up = ""           # name of the interface
         self._hotspot: list[subprocess.Popen] = []
         self._hotspot_undo: list[list[str]] = []
+        self._hotspot_error = self._vpn_error = ""      # why it doesn't run although it's turned on
+
+    # ── settings ───────────────────────────────────────────────────────────────
+
+    def check_config(self, changed: dict) -> None:
+        if "pihole.upstream_dns" in changed and (changed["pihole.upstream_dns"] or self._pihole_installed()):
+            self._check_dns(changed["pihole.upstream_dns"])
+        vpn = {**self._config["vpn"], **{k[4:]: v for k, v in changed.items() if k.startswith("vpn.")}}
+        if any(k.startswith("vpn.") for k in changed):
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,15}", str(vpn["interface"])):       # a file name too
+                raise ValueError("Rozhraní VPN zadej třeba jako wg0")
+            try:
+                net = ipaddress.IPv4Network(vpn["subnet"])
+            except ValueError:
+                raise ValueError("Podsíť VPN zadej třeba jako 10.8.0.0/24") from None
+            if not self._is_ip(vpn["server_ip"]) or ipaddress.ip_address(vpn["server_ip"]) not in net:
+                raise ValueError("IP serveru musí patřit do podsítě VPN, třeba 10.8.0.1")
+            if vpn.get("endpoint") and not re.fullmatch(r"[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\]", str(vpn["endpoint"])):
+                raise ValueError("Veřejnou adresu zadej bez portu a https, třeba doma.example.net")
+        if "hotspot.ip" in changed and not self._is_ip(changed["hotspot.ip"]):
+            raise ValueError("IP hotspotu zadej třeba jako 192.168.50.1")
+        if "hotspot.ssid" in changed:
+            self._check_ssid(str(changed["hotspot.ssid"] or ""))
+        if changed.get("hotspot.password"):
+            self._check_wifi_password(str(changed["hotspot.password"]))
+
+    @staticmethod
+    def _is_ip(text) -> bool:
+        try:
+            return bool(ipaddress.IPv4Address(str(text)))
+        except ValueError:
+            return False
+
+    @staticmethod
+    def _check_dns(servers) -> list[str]:
+        servers = [str(s).strip() for s in servers or [] if str(s).strip()]
+        if not servers:
+            raise ValueError("Zadej aspoň jeden DNS server")
+        for s in servers:
+            ip, sep, port = s.partition("#")
+            try:
+                ipaddress.ip_address(ip)
+                if sep and not 1 <= int(port) <= 65535:
+                    raise ValueError
+            except ValueError:
+                raise ValueError("DNS server zadej jako IP adresu, třeba 1.1.1.1") from None
+        return servers
+
+    @staticmethod
+    def _check_ssid(ssid: str) -> None:
+        if not 1 <= len(ssid.encode()) <= 32 or re.search(r"[\x00-\x1f]", ssid):
+            raise ValueError("Název Wi-Fi hotspotu musí mít 1–32 znaků")
+
+    @staticmethod
+    def _check_wifi_password(pw: str) -> None:
+        if not re.fullmatch(r"[\x20-\x7e]{8,63}", pw):
+            raise ValueError("Heslo hotspotu musí mít 8–63 znaků bez diakritiky")
 
     # ── lifecycle ──────────────────────────────────────────────────────────────
 
@@ -107,9 +168,7 @@ class NetworkModule(BaseModule):
 
     def pihole_set_upstream(self, servers: list[str]) -> str:
         """Set upstream DNS servers (Pi-hole v5 and v6)."""
-        servers = [s.strip() for s in servers if s and s.strip()]
-        for s in servers:
-            ipaddress.ip_address(s.split("#")[0])   # raises ValueError on garbage
+        servers = self._check_dns(servers)
         self._config["pihole"]["upstream_dns"] = servers
         if not self._pihole_installed():
             self._persist("pihole")
@@ -144,19 +203,20 @@ class NetworkModule(BaseModule):
             self.log.warning("No root to update Pi-hole DNS config")
 
     def pihole_enable(self) -> str:
-        if not self._pihole_installed():
-            return "Pi-hole not installed"
-        r = subprocess.run(["pihole", "enable"], capture_output=True, text=True)
-        return r.stdout.strip() or "Pi-hole enabled"
+        self._pihole_blocking("enable")
+        return "Blokování reklam je zapnuté"
 
     def pihole_disable(self, seconds: int = 0) -> str:
+        self._pihole_blocking("disable", *([f"{int(seconds)}s"] if int(seconds) > 0 else []))
+        return "Blokování reklam je pozastavené"
+
+    def _pihole_blocking(self, *args: str) -> None:
         if not self._pihole_installed():
-            return "Pi-hole not installed"
-        args = ["pihole", "disable"]
-        if seconds > 0:
-            args.append(str(seconds) + "s")
-        r = subprocess.run(args, capture_output=True, text=True)
-        return r.stdout.strip() or "Pi-hole disabled"
+            raise RuntimeError("Pi-hole není nainstalovaný")
+        r = subprocess.run(["pihole", *args], capture_output=True, text=True)
+        if r.returncode != 0:
+            self.log.error("pihole %s: %s", args[0], (r.stderr or r.stdout).strip())
+            raise RuntimeError("Pi-hole příkaz odmítl, důvod je v logu")
 
     def pihole_status(self) -> dict:
         if not self._pihole_installed():
@@ -173,6 +233,10 @@ class NetworkModule(BaseModule):
             "admin_url":  f"https://{self._get_local_ip()}/admin/",
         }
 
+    def _on_config_change(self, changed: dict) -> None:
+        if "pihole" in changed:
+            self._ph_sid = ""           # sign in with the new password
+
     def _pihole_api_stats(self) -> dict:
         """Fetch basic stats from the Pi-hole API (v6 REST, then legacy v5)."""
         import urllib.request, json
@@ -181,7 +245,7 @@ class NetworkModule(BaseModule):
                 return self._pihole_v6_stats()
             except Exception as exc:
                 self.log.debug("Pi-hole v6 stats failed: %s", exc)
-                return {}
+                return {"error": "offline"}
         try:
             url = "http://localhost/admin/api.php?summary"
             resp = urllib.request.urlopen(url, timeout=3)
@@ -194,14 +258,13 @@ class NetworkModule(BaseModule):
                 "status":           data.get("status", "unknown"),
             }
         except Exception:
-            return {}
+            return {"error": "offline"}
 
     def _pihole_v6_stats(self) -> dict:
         import urllib.request, urllib.error, json
 
-        def _get(sid: str):
-            req = urllib.request.Request("http://localhost/api/stats/summary",
-                                         headers={"sid": sid} if sid else {})
+        def _get(sid: str, what: str = "stats/summary"):
+            req = urllib.request.Request(f"http://localhost/api/{what}", headers={"sid": sid} if sid else {})
             return json.loads(urllib.request.urlopen(req, timeout=3).read())
 
         try:
@@ -213,40 +276,57 @@ class NetworkModule(BaseModule):
             body = json.dumps({"password": self._config["pihole"].get("web_password", "")}).encode()
             req = urllib.request.Request("http://localhost/api/auth", data=body, method="POST",
                                          headers={"Content-Type": "application/json"})
-            auth = json.loads(urllib.request.urlopen(req, timeout=3).read())
+            try:
+                auth = json.loads(urllib.request.urlopen(req, timeout=3).read())
+            except urllib.error.HTTPError as refused:
+                if refused.code in (400, 401):          # no password or a wrong one
+                    return {"error": "auth"}
+                raise
             self._ph_sid = (auth.get("session") or {}).get("sid") or ""
             if not self._ph_sid:
                 return {"error": "auth"}
             data = _get(self._ph_sid)
+        try:
+            blocking = _get(self._ph_sid, "dns/blocking")
+        except Exception:                               # the numbers are worth showing without it
+            blocking = {}
         q = data.get("queries", {})
         return {
             "domains_blocked": (data.get("gravity") or {}).get("domains_being_blocked", 0),
             "dns_queries":     q.get("total", 0),
             "ads_blocked":     q.get("blocked", 0),
             "ads_percent":     q.get("percent_blocked", 0),
-            "status":          "enabled",
+            "status":          blocking.get("blocking", "enabled"),
+            "resumes_in":      blocking.get("timer"),           # seconds, None = not paused or without an end
         }
 
     def pihole_gravity_update(self) -> str:
         """Update Pi-hole gravity (blocklists)."""
         if not self._pihole_installed():
-            return "Pi-hole not installed"
-        try:
-            r = subprocess.run(["pihole", "-g"], capture_output=True, text=True, timeout=120)
-            return r.stdout[-500:] if r.stdout else "Gravity update triggered"
-        except subprocess.TimeoutExpired:
-            return "Gravity update started (running in background)"
+            raise RuntimeError("Pi-hole není nainstalovaný")
+        proc = subprocess.Popen(["pihole", "-g"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        out: list[str] = []
+        t = threading.Thread(target=lambda: out.append(proc.communicate()[0]), daemon=True, name="pihole-gravity")
+        t.start()
+        t.join(100)                          # big lists take longer, that isn't a reason to stop it
+        if t.is_alive():
+            return "Seznamy se ještě stahují, doběhne to na pozadí."
+        text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]|[^\n]*\r(?!\n)", "", out[0] if out else "").strip()
+        if proc.returncode:
+            raise RuntimeError(f"Aktualizace seznamů se nepovedla: {(text.splitlines() or [''])[-1][:200]}")
+        return text[-500:] or "Hotovo"
 
     def pihole_whitelist(self, domain: str, action: str = "add") -> str:
         """Add or remove from Pi-hole whitelist."""
         if not self._pihole_installed():
-            return "Pi-hole not installed"
+            raise RuntimeError("Pi-hole není nainstalovaný")
         return self._pihole_list("allow", "-w", domain, action)
 
     def pihole_blacklist(self, domain: str, action: str = "add") -> str:
         """Add or remove from Pi-hole blacklist."""
         if not self._pihole_installed():
-            return "Pi-hole not installed"
+            raise RuntimeError("Pi-hole není nainstalovaný")
         return self._pihole_list("deny", "-b", domain, action)
 
     def _pihole_list(self, v6: str, v5: str, domain: str, action: str) -> str:
@@ -286,10 +366,8 @@ class NetworkModule(BaseModule):
     def _hotspot_files(cfg: dict, dns: str, run: Path) -> tuple[str, str]:
         """Configuration of hostapd and dnsmasq; raises when it couldn't work."""
         ssid, pw = str(cfg.get("ssid") or ""), str(cfg.get("password") or "")
-        if not 1 <= len(ssid.encode()) <= 32 or re.search(r"[\x00-\x1f]", ssid):
-            raise ValueError("Název Wi-Fi hotspotu musí mít 1–32 znaků")
-        if not re.fullmatch(r"[\x20-\x7e]{8,63}", pw):
-            raise ValueError("Heslo hotspotu musí mít 8–63 znaků bez diakritiky")
+        NetworkModule._check_ssid(ssid)
+        NetworkModule._check_wifi_password(pw)
         net = ipaddress.ip_interface(f"{cfg['ip']}/24").network
         first, last, lease = (str(cfg.get("dhcp_range") or "").split(",") + ["", "", ""])[:3]
         try:
@@ -327,14 +405,17 @@ class NetworkModule(BaseModule):
     def _start_hotspot(self) -> None:
         cfg = self._config["hotspot"]
         iface = cfg["interface"]
+        self._hotspot_error = ""
         for tool in ("hostapd", "dnsmasq"):
             if not shutil.which(tool):
                 self.log.error("%s not found — install: sudo apt install %s", tool, tool)
+                self._hotspot_error = f"Chybí program {tool}, nainstaluj ho příkazem sudo apt install {tool}."
                 return
         uplinks = self._uplinks()
         if uplinks and set(uplinks) == {iface}:
             self.log.error("Hotspot not started: %s is the only connection of this Pi to the network and the hotspot "
                            "would cut it off. Connect a cable or choose another interface.", iface)
+            self._hotspot_error = "Wi-Fi je jediné připojení RPi k síti a hotspot by ho odřízl. Připoj síťový kabel."
             return
         # Clients use Pi-hole when it runs (it answers on the address of the hotspot too)
         pihole = self._pihole_installed() and self._run(["systemctl", "is-active", "pihole-FTL"], check=False).stdout.strip() == "active"
@@ -360,6 +441,7 @@ class NetworkModule(BaseModule):
             self.log.info("Hotspot started: SSID=%s (DNS: %s)", cfg["ssid"], dns)
         except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as e:
             self.log.error("Hotspot start failed: %s", e)
+            self._hotspot_error = str(e) if isinstance(e, ValueError) else "Hotspot se nespustil, důvod je v logu."
             self._stop_hotspot()
 
     def _hotspot_do(self, args: list[str], undo: list[str]) -> None:
@@ -411,21 +493,15 @@ class NetworkModule(BaseModule):
     # ── WireGuard VPN ─────────────────────────────────────────────────────────
 
     def _start_vpn(self) -> None:
+        self._vpn_error = ""
         if not shutil.which("wg-quick"):
             self.log.error("WireGuard not found — install: sudo apt install wireguard")
+            self._vpn_error = "Chybí WireGuard, nainstaluj ho příkazem sudo apt install wireguard."
             return
         cfg = self._config["vpn"]
         iface = cfg["interface"]
-        key_path = Path(cfg["config_dir"]) / f"{iface}.key"
-        pub_path  = Path(cfg["config_dir"]) / f"{iface}.pub"
         try:
-            if not key_path.exists():
-                key_path.parent.mkdir(parents=True, exist_ok=True)
-                priv = subprocess.check_output(["wg", "genkey"]).decode().strip()
-                pub  = subprocess.check_output(["wg", "pubkey"], input=priv.encode()).decode().strip()
-                key_path.write_text(priv); pub_path.write_text(pub)
-                key_path.chmod(0o600)
-                self.log.info("Generated WireGuard server keys")
+            self._server_key()
             self._write_wg_conf()
             if self._wg_is_up():            # RPIcore ended without stopping it
                 self._wg_sync()
@@ -433,10 +509,22 @@ class NetworkModule(BaseModule):
                 self._run(["wg-quick", "up", iface])
             self._vpn_up = iface
             self.log.info("WireGuard up on %s:%s", iface, cfg["port"])
-        except PermissionError:
-            self.log.warning("No root — cannot start WireGuard")
-        except subprocess.CalledProcessError as e:
+        except (OSError, subprocess.CalledProcessError) as e:
             self.log.error("WireGuard start failed: %s", e)
+            self._vpn_error = "WireGuard se nespustil, důvod je v logu."
+
+    def _server_key(self) -> str:
+        """The server's public key; both keys are made when there are none yet."""
+        cfg = self._config["vpn"]
+        key_path, pub_path = (Path(cfg["config_dir"]) / f"{cfg['interface']}.{ext}" for ext in ("key", "pub"))
+        if not key_path.exists():
+            key_path.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(key_path, subprocess.check_output(["wg", "genkey"], text=True).strip(), mode=0o600)
+            pub_path.unlink(missing_ok=True)
+            self.log.info("Generated WireGuard server keys")
+        if not pub_path.exists():
+            write_atomic(pub_path, subprocess.check_output(["wg", "pubkey"], input=key_path.read_text(), text=True).strip())
+        return pub_path.read_text().strip()
 
     def _write_wg_conf(self) -> None:
         cfg   = self._config["vpn"]
@@ -482,20 +570,23 @@ class NetworkModule(BaseModule):
 
     def generate_vpn_peer(self, name: str) -> dict:
         cfg = self._config["vpn"]
+        name = " ".join(str(name or "").split())[:64]        # one line, it goes into wg0.conf
+        if not name:
+            raise ValueError("Zadej název klienta")
+        if any(p.get("name", "").lower() == name.lower() for p in cfg.get("peers", [])):   # removed by name
+            raise ValueError("Klient s tímhle názvem už je")
         try:
+            srv_pub = self._server_key()
             priv = subprocess.check_output(["wg", "genkey"]).decode().strip()
             pub  = subprocess.check_output(["wg", "pubkey"], input=priv.encode()).decode().strip()
         except FileNotFoundError:
-            raise RuntimeError("wg command not found — install wireguard")
+            raise RuntimeError("Chybí WireGuard, nainstaluj ho příkazem sudo apt install wireguard.") from None
         network  = ipaddress.ip_network(cfg["subnet"])
         used_ips = {p["ip"] for p in cfg.get("peers", [])}
         peer_ip  = next((str(h) for h in network.hosts()
                          if str(h) != cfg["server_ip"] and str(h) not in used_ips), None)
         if not peer_ip:
-            raise RuntimeError("No IPs left in VPN subnet")
-        iface    = cfg["interface"]
-        pub_path = Path(cfg["config_dir"]) / f"{iface}.pub"
-        srv_pub  = pub_path.read_text().strip() if pub_path.exists() else "<SERVER_PUBLIC_KEY>"
+            raise RuntimeError("V podsíti VPN už není volná adresa")
         # the private key belongs to the client only — it is shown once and not stored
         peer = {"name": name, "public_key": pub, "ip": peer_ip}
         cfg.setdefault("peers", []).append(peer)
@@ -515,7 +606,9 @@ class NetworkModule(BaseModule):
             "PersistentKeepalive = 25\n"
         )
         self.log.info("Generated VPN peer '%s' → %s", name, peer_ip)
-        return {"config": client_conf, "ip": peer_ip, "name": name}
+        warning = ("Doplň veřejnou adresu (endpoint) a vytvoř klienta znovu, bez ní se nepřipojí." if not cfg.get("endpoint")
+                   else "" if self._vpn_up else "VPN server teď neběží. Zapni ho a restartuj modul Síť.")
+        return {"config": client_conf, "ip": peer_ip, "name": name, "warning": warning}
 
     def list_vpn_peers(self) -> list:
         return [{k: v for k, v in p.items() if k != "private_key"}
@@ -565,6 +658,8 @@ class NetworkModule(BaseModule):
             base["pihole_active"] = r.stdout.strip() == "active"
         else:
             base["pihole_active"] = False
+        base["hotspot_running"], base["hotspot_error"] = bool(self._hotspot), self._hotspot_error
+        base["vpn_running"], base["vpn_error"] = bool(self._vpn_up), self._vpn_error
         return base
 
     def get_commands(self) -> dict[str, str]:

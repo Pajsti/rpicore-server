@@ -60,14 +60,6 @@ DEFAULTS: dict[str, Any] = {
     "pause_ms":          2000,
 }
 
-# Hard limits so a typo in the UI can't keep the motor running for minutes.
-_LIMITS = {
-    "cycles":      (1, 20),
-    "pulse_on_ms": (50, 10_000),
-    "gap_ms":      (0, 120_000),
-    "pause_ms":    (0, 120_000),
-}
-
 _TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 _STATE_FILE = Path.home() / ".local" / "share" / "rpicore" / "fishfeeder.json"
 _HISTORY_MAX = 50
@@ -151,6 +143,14 @@ class FishfeederModule(BaseModule):
         description="Krmítko pro rybičky — relé na GPIO + plánované krmení",
         requires_packages=["python3-gpiozero"],
     )
+    # Hard limits so a typo in the UI can't keep the motor running for minutes.
+    LIMITS = {
+        "relay_pin":   ("GPIO pin relé", 0, 27),
+        "cycles":      ("Počet cyklů", 1, 20),
+        "pulse_on_ms": ("Pulz relé (ms)", 50, 10_000),
+        "gap_ms":      ("Mezera (ms)", 0, 120_000),
+        "pause_ms":    ("Pauza (ms)", 0, 120_000),
+    }
 
     def __init__(self, config: dict, event_bus) -> None:
         cfg = dict(config or {})
@@ -479,15 +479,20 @@ class FishfeederModule(BaseModule):
     def set_params(self, cycles: int, pulse_on_ms: int, gap_ms: int, pause_ms: int) -> dict:
         vals = {"cycles": cycles, "pulse_on_ms": pulse_on_ms,
                 "gap_ms": gap_ms, "pause_ms": pause_ms}
-        for k, v in vals.items():
-            lo, hi = _LIMITS[k]
-            vals[k] = int(v)
-            if not lo <= vals[k] <= hi:
-                raise ValueError(f"{k} musí být v rozsahu {lo}–{hi}")
+        self.check_limits(vals)
+        vals = {k: int(float(v)) for k, v in vals.items()}
         self._config.update(vals)
         self._persist(*vals)
         self._event("sys", "Parametry krmení uloženy")
         return self.get_state()
+
+    def check_config(self, changed: dict) -> None:
+        if "relay_pin" in changed:
+            gpio = self._setting_of("automation", "gpio") or {}
+            used = [*(gpio.get("outputs") or []), *(gpio.get("inputs") or []),
+                    *(s.get("pin") for s in self._setting_of("automation", "pin_switches") or [])]
+            if str(int(float(changed["relay_pin"]))) in map(str, used):
+                raise ValueError("Tenhle pin už používá Automatizace")
 
     def _on_config_change(self, changed: dict) -> None:
         if _PLAN_KEYS & set(changed):

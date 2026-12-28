@@ -103,7 +103,8 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
 ### Chytrá domácnost, Automatizace, Google Cast
 - **Automatizace**: GPIO pins, IF → THEN rules (triggers such as `time:7:10` or
   `event:fishfeeder.started`, actions such as `camera:clip:140`) and physical **pin switches** with
-  single / double / triple press and hold actions. More rules and switches can use the same pin.
+  single / double / triple press and hold actions. More rules and switches can use the same pin; switches
+  on one pin must be wired the same way. The pin of the feeder's relay is refused here.
   A rule planned by time or interval doesn't run again just because RPIcore restarted.
 - **Chytrá domácnost**: Home Assistant and MQTT.
 - **Google Cast**: find Cast devices and send a URL, the camera or radio to them.
@@ -112,7 +113,8 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
 
 - **Síť**: Pi-hole (status, pause, upstream DNS, gravity update) and WireGuard peers.
 - **Úložiště**: Samba on/off, shared folders, Samba users (**Přidat / změnit heslo**), USB disks and
-  manual mounting. Mounted disks are remembered by their UUID, so they come back in any USB port.
+  manual mounting to a new or an empty folder. Mounted disks are remembered by their UUID, so they come
+  back in any USB port.
 - **Tunel**: Cloudflare Tunnel routes and a quick tunnel.
 
 ## Nástroje
@@ -141,7 +143,8 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
 
 ### Přístup
 Create access for other people or devices with a label and a set of rights: camera stream, console,
-modules, configuration, files, recording, snapshots, motion, Cast, feeder.
+modules, configuration, files, recording, snapshots, motion, Cast, feeder. The default role is given to new
+addresses only, but a change of the default rights applies right away to every device with the *Výchozí* role.
 
 ## Start page (portal)
 

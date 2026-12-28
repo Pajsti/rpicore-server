@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 import copy
+import errno
 import logging
 import math
 
@@ -34,6 +35,34 @@ def num(value: Any, default: float, lo: float = -math.inf, hi: float = math.inf)
     except (TypeError, ValueError):
         v = math.nan
     return min(max(v if math.isfinite(v) else float(default), lo), hi)
+
+
+def check_num(value: Any, label: str, lo: float, hi: float) -> None:
+    """Refuse a setting that isn't a number from *lo* to *hi* (ValueError with the text for the user)."""
+    try:
+        ok = not isinstance(value, bool) and lo <= float(value) <= hi       # NaN fails too
+    except (TypeError, ValueError):
+        ok = False
+    if not ok:
+        raise ValueError(f"{label}: zadej číslo od {lo} do {hi}")
+
+
+_SYSTEM_ERRORS = {
+    errno.EPERM: "RPIcore na to nemá oprávnění", errno.EACCES: "RPIcore na to nemá oprávnění",
+    errno.ENOENT: "Chybí soubor nebo program", errno.EADDRINUSE: "Port už používá jiný program",
+    errno.ENOSPC: "Na kartě není volné místo", errno.EROFS: "Je to jen pro čtení, zapisovat sem nejde",
+    errno.EIO: "Disk nebo karta hlásí chybu čtení", errno.ENOMEM: "Došla paměť RAM",
+    errno.ECONNREFUSED: "Spojení bylo odmítnuto", errno.ETIMEDOUT: "Zařízení neodpovídá",
+    errno.EHOSTUNREACH: "Zařízení není v síti dostupné", errno.ENETUNREACH: "RPIcore není připojený k síti",
+}
+
+
+def why(exc: BaseException) -> str:
+    """An error for the user: what the system says in English is put in Czech words."""
+    known = _SYSTEM_ERRORS.get(getattr(exc, "errno", None)) if isinstance(exc, OSError) else None
+    if known:
+        return f"{known}: {exc.filename}" if exc.filename else known
+    return str(exc) or type(exc).__name__
 
 
 class ModuleStatus(str, Enum):
@@ -63,6 +92,9 @@ class BaseModule(ABC):
 
     # Subclasses MUST define this
     INFO: ModuleInfo
+
+    # Numbers the settings may hold: {"dotted.key": (name for the error text, min, max)}
+    LIMITS: dict[str, tuple[str, float, float]] = {}
 
     def __init__(self, config: dict[str, Any], event_bus):
         self._config: dict[str, Any] = config
@@ -96,6 +128,27 @@ class BaseModule(ABC):
         """Merge new config values and apply them."""
         self._config.update(new_cfg)
         self._on_config_change(new_cfg)
+
+    @classmethod
+    def check_limits(cls, changed: dict[str, Any]) -> None:
+        for key, limit in cls.LIMITS.items():
+            if key in changed:
+                check_num(changed[key], *limit)
+
+    def check_config(self, changed: dict[str, Any]) -> None:
+        """Called with new settings ({"dotted.key": value}) before they are stored.
+        Override to refuse ones that can't work: raise ValueError with a text for the user."""
+
+    def _setting_of(self, module: str, key: str, default: Any = None) -> Any:
+        """A setting of another module, None when that module isn't in use."""
+        ask = {"module": module, "key": key, "default": default, "value": None}
+        self._bus.emit("_core.get_setting", ask)            # the manager fills it in
+        return ask["value"]
+
+    def _check_port(self, port: Any) -> None:
+        """With the panel's port taken by something else the panel wouldn't come up after a restart."""
+        if port is not None and int(float(port)) == self._setting_of("webui", "port", 8888):
+            raise ValueError("Tenhle port už používá panel RPIcore")
 
     def _on_config_change(self, changed: dict[str, Any]) -> None:
         """Override to react to live config changes."""

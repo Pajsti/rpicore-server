@@ -63,7 +63,8 @@ class StorageTest(NewHome):
 
     def test_failed_unmount_is_an_error(self):
         s = self.module()
-        for err, message in (("umount: /mnt/a: target is busy.", "Disk se právě používá"), ("umount: /mnt/a: not mounted.", "not mounted"), ("", "umount: 32")):
+        for err, message in (("umount: /mnt/a: target is busy.", "Disk se právě používá"), ("umount: /mnt/a: not mounted.", "už připojený není"),
+                             ("umount: weird", "odpojit: umount: weird"), ("", "odpojit: 32")):
             with mock.patch.object(s, "_run", return_value=answer(32, err=err)) as run, self.assertRaisesRegex(RuntimeError, message):
                 s.unmount("/mnt/a")
             self.assertEqual([c.args[0] for c in run.call_args_list], [["umount", "/mnt/a"]])       # nothing behind the owner's back
@@ -561,7 +562,8 @@ class NetworkTest(NewHome):
         self.assertEqual(self.ran, [])
 
     def vpn(self, **cfg):
-        (self.dir / "wg0.key").write_text("key")
+        for name in ("wg0.key", "wg0.pub"):
+            (self.dir / name).write_text("key")
         return self.module(vpn={"enabled": True, "config_dir": str(self.dir), **cfg})
 
     def test_own_vpn_is_stopped(self):

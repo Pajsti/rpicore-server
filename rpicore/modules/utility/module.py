@@ -11,6 +11,8 @@ Features:
 
 from __future__ import annotations
 
+import errno
+import math
 import re
 import subprocess
 import threading
@@ -81,6 +83,22 @@ class UtilityModule(BaseModule):
         description="System monitor + smart throttle advisor + cron scheduler",
         requires_packages=["python3-psutil"],
     )
+    LIMITS = {
+        "monitor_interval":        ("Interval měření", 1, 3600),
+        "alert_cpu":               ("CPU %", 1, 100),
+        "alert_ram":               ("RAM %", 1, 100),
+        "alert_temp":              ("Teplota °C", 30, 110),
+        "throttle.cpu_threshold":  ("CPU %", 1, 100),
+        "throttle.ram_threshold":  ("RAM %", 1, 100),
+        "throttle.temp_threshold": ("Teplota °C", 30, 110),
+        "climate.bus":             ("I2C sběrnice", 0, 255),
+        "climate.interval":        ("Interval měření", 5, 3600),
+        "climate.altitude_m":      ("Nadmořská výška", 0, 5000),
+    }
+
+    def check_config(self, changed: dict) -> None:
+        if "climate.address" in changed and not re.fullmatch(r"0x[0-7][0-9A-Fa-f]", str(changed["climate.address"])):
+            raise ValueError("Adresu čidla zadej jako 0x76 nebo 0x77")
 
     def __init__(self, config: dict, event_bus) -> None:
         super().__init__(deep_merge(DEFAULTS, config), event_bus)
@@ -92,6 +110,7 @@ class UtilityModule(BaseModule):
         self._last_error = ""
         self._history: list[dict] = []
         self._latest: dict = {}
+        self._quiet_until = 0.0
 
         # throttle state: module_name → timestamp when it was last auto-stopped
         self._throttled: dict[str, float] = {}
@@ -100,6 +119,7 @@ class UtilityModule(BaseModule):
         self._climate: dict | None = None
         self._climate_err: str | None = None
         self._climate_hist: list[tuple[float, float, float | None, float | None]] = []
+        self._climate_key: tuple[int, int] | None = None        # (bus, address) they were measured on
 
         for j in self._config.get("jobs", []):
             jb = CronJob(**{k: v for k, v in j.items()
@@ -114,6 +134,7 @@ class UtilityModule(BaseModule):
 
     def start(self) -> None:
         self._stop.clear()
+        self._quiet_until = time.monotonic() + 60
         t = threading.Thread(target=self._loop, daemon=True, name="utility-monitor")
         t.start()
         threading.Thread(target=self._climate_loop, daemon=True, name="utility-climate").start()
@@ -130,6 +151,7 @@ class UtilityModule(BaseModule):
         ev = getattr(self, "_climate_wake", None)
         if ev:
             ev.set()
+        self._latest = {}                       # old numbers would look like the present ones
         self.log.info("Utility module stopped")
 
     # ── main loop ──────────────────────────────────────────────────────────────
@@ -142,10 +164,18 @@ class UtilityModule(BaseModule):
                 next_sample = time.monotonic() + num(self._config["monitor_interval"], 10, lo=1)
             self._guarded(self._tick_jobs)
             # jobs are planned to the minute, so they are checked more often than a long interval measures
-            self._stop.wait(min(max(next_sample - time.monotonic(), 0.2), 10))
+            self._stop.wait(min(max(min(next_sample - time.monotonic(), self._next_job()), 0.2), 10))
+
+    def _next_job(self) -> float:
+        """Seconds to the next "*/N" job."""
+        now = time.time()
+        return min((self._since.get(j.id, now) + num(j.cron[2:], 1e12) - now for j in list(self._jobs.values())
+                    if j.enabled and j.cron.startswith("*/")), default=math.inf)
 
     def _sample(self) -> None:
         stats = self._collect_stats()
+        if time.monotonic() < self._quiet_until:
+            return              # the start of RPIcore itself takes the whole CPU for a while
         self._check_alerts(stats)
         self._check_throttle(stats)
 
@@ -164,7 +194,7 @@ class UtilityModule(BaseModule):
     def _climate_loop(self) -> None:
         """Nastavení se čte při každém průchodu – změna z WebUI/appky platí do pár sekund bez restartu."""
         from .bme280 import BME280
-        sensor, key, fails = None, None, 0
+        sensor, key, fails = None, self._climate_key, 0
         self._climate_wake = threading.Event()
         while not self._stop.is_set():
             cfg = self._config["climate"]
@@ -176,6 +206,7 @@ class UtilityModule(BaseModule):
                 if sensor is not None:
                     sensor.close(); sensor = None
                 key, fails = want, 0
+                self._climate_key = want
                 self._climate, self._climate_err, self._climate_hist = None, None, []
             if cfg.get("enabled"):
                 try:
@@ -188,9 +219,9 @@ class UtilityModule(BaseModule):
                     self._climate_err, fails = None, 0
                 except Exception as exc:
                     fails += 1
-                    self._climate_err = str(exc) or exc.__class__.__name__
+                    self._climate_err = self._climate_reason(exc)
                     if fails in (1, 10) or fails % 120 == 0:
-                        self.log.warning("Čidlo klimatu: %s", self._climate_err)
+                        self.log.warning("Čidlo klimatu: %s (%r)", self._climate_err, exc)
                     if sensor is not None:
                         sensor.close(); sensor = None
             try:
@@ -201,6 +232,17 @@ class UtilityModule(BaseModule):
             self._climate_wake.clear()
         if sensor is not None:
             sensor.close()
+
+    @staticmethod
+    def _climate_reason(exc: Exception) -> str:
+        code = getattr(exc, "errno", None)
+        if code == errno.ENOENT:
+            return "tahle I2C sběrnice na RPi není zapnutá"
+        if code == errno.EACCES:
+            return "RPIcore nemá přístup k I2C"
+        if code is not None:
+            return "nic se neozvalo, zkontroluj zapojení, sběrnici a adresu"
+        return str(exc) or exc.__class__.__name__
 
     def climate_apply(self) -> dict:
         """Po uložení nastavení hned změřit (nečekat na další interval)."""
@@ -220,6 +262,8 @@ class UtilityModule(BaseModule):
         if alt > 0 and p is not None:
             d["pressure_sea"] = round(p * (1 - 0.0065 * alt / (t + 0.0065 * alt + 273.15)) ** -5.257, 1)
         hist = self._climate_hist
+        while hist and not 0 <= now - hist[0][0] <= 86400 + 300:       # the module was stopped for a long time
+            hist.pop(0)
         if not hist or now - hist[-1][0] >= 300:
             hist.append((now, t, h, p))
             del hist[:-288]
@@ -259,7 +303,7 @@ class UtilityModule(BaseModule):
         disk = psutil.disk_usage("/")
 
         stats = {
-            "cpu_percent":   psutil.cpu_percent(interval=None),
+            "cpu_percent":   psutil.cpu_percent(interval=None if self._latest else 0.3),    # the first one has nothing to compare with
             "cpu_freq_mhz":  getattr(psutil.cpu_freq(), "current", 0),
             "cpu_temp":      temp,
             "ram_percent":   vm.percent,
@@ -475,9 +519,10 @@ class UtilityModule(BaseModule):
 
     def add_job(self, name: str, cron: str, command: str) -> dict:
         import uuid
-        cron = self._parse_cron(cron)
+        name, command = str(name or "").strip(), str(command or "").strip()
         if not name or not command:
             raise ValueError("Vyplň název i příkaz")
+        cron = self._parse_cron(cron)
         job = CronJob(id=str(uuid.uuid4())[:8], name=name,
                       cron=cron, command=command)
         self._jobs[job.id] = job
@@ -491,13 +536,18 @@ class UtilityModule(BaseModule):
         if job.cron == "boot":
             self._runs.first_since_boot(job.id)
 
+    def _job(self, job_id: str) -> CronJob:
+        if job_id not in self._jobs:
+            raise RuntimeError("Tahle úloha už neexistuje")
+        return self._jobs[job_id]
+
     def remove_job(self, job_id: str) -> None:
-        del self._jobs[job_id]
+        del self._jobs[self._job(job_id).id]
         self._runs.forget(job_id)
         self._persist_jobs()
 
     def toggle_job(self, job_id: str, enabled: bool) -> None:
-        job = self._jobs[job_id]
+        job = self._job(job_id)
         if enabled and not job.enabled:
             self._count_from_now(job)
         job.enabled = bool(enabled)

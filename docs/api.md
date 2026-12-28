@@ -31,7 +31,7 @@ permission answers `403` with `"perm"` naming it.
 
 | Path | Description |
 |---|---|
-| `GET /api/status` | host info, system stats, module states, media now-playing, feeder and camera summary – what the overview polls. Times in the API are the server's local time; `host.tz` and `host.utc_offset` (seconds) say which zone that is |
+| `GET /api/status` | host info, system stats, module states, media now-playing, feeder and camera summary – what the overview polls. Times in the API are the server's local time; `host.tz` and `host.utc_offset` (seconds) say which zone that is. `camera.problem` says why there is no picture, `null` = all right |
 | `GET /api/events/stream` | Server-Sent Events: feeding, motion, module and media events. Resume with `Last-Event-ID` or `?since=` (numbers keep growing over restarts); filter with `?types=a,b` |
 | `GET /api/logs`, `GET /api/logs/stream` | recent log lines, live log stream (`console`) |
 
@@ -67,7 +67,7 @@ Frequently used methods:
 | Path | Body | Permission |
 |---|---|---|
 | `POST /api/module` | `{"module": "camera", "action": "start\|stop\|restart\|enable\|disable\|autostart_on\|autostart_off"}` | `modules` |
-| `GET/POST /api/config/<module>` | read / merge settings (`{"motion.sensitivity": 40}` style keys; motion zones: `{"motion.zones": [{"mode": "watch\|ignore", "points": [[x, y], …]}]}`, x/y 0–1) | `config` |
+| `GET/POST /api/config/<module>` | read / merge settings (`{"motion.sensitivity": 40}` style keys; motion zones: `{"motion.zones": [{"mode": "watch\|ignore", "points": [[x, y], …]}]}`, x/y 0–1). When one value can't work (a number out of its limits, a port the dashboard uses, …), it answers with an `error` and stores nothing | `config` |
 | `POST /api/server` | `{"action": "restart\|shutdown"}` – restart or stop RPIcore | `modules` |
 | `POST /api/password` | `{"old","new","target"}`: change the password; `target` is `rpicore` (default) or `gateway` (empty `new` = the same as RPIcore). `old` is always the RPIcore password | `config` |
 | `POST /api/portal/update` | rewrite the start page on port 80 | `config` |
@@ -92,7 +92,7 @@ Fixed commands only – no free shell. Permission: `console`.
 | `GET /rpicore/snapshot` | the latest snapshot (`view_stream`) |
 | `POST /api/camera/mode` | `{"mode": "home\|away\|toggle"}` (`motion`) |
 | `POST /api/camera/snapshot`, `/api/camera/record/start`, `/record/stop` | snapshot, manual recording |
-| `GET /api/files?folder=<folder>` | file list; `GET /api/files/download?path=…` (`&inline=1` to view, `&q=low` sends a recording in lower quality, without `Content-Length` and ending with the bytes `EC 8B "rpicore-end"`), `POST /api/files/delete` (`files`) |
+| `GET /api/files?folder=<folder>` | file list (a clip is named after the moment it was triggered and starts 15 s before it, any other time is in the name: `_pre30`); `GET /api/files/download?path=…` (`&inline=1` to view, `&q=low` sends a recording in lower quality, without `Content-Length` and ending with the bytes `EC 8B "rpicore-end"`), `POST /api/files/delete` (`files`) |
 | `GET /api/media/cover?file=<path>` | the cover of a library song (uploaded or embedded) |
 | `POST /api/wol`, `GET /api/wol/devices` | Wake-on-LAN (`modules`) |
 
@@ -100,7 +100,7 @@ Fixed commands only – no free shell. Permission: `console`.
 
 | Path | Description |
 |---|---|
-| `POST /api/shell` | `{"cmd": "…"}` → `stdout`, `exit_code` (`console`) – the dashboard terminal |
+| `POST /api/shell` | `{"cmd": "…", "timeout": 60}` → `stdout`, `stderr`, `exit_code` (`console`) – the dashboard terminal. A command that runs longer than `timeout` seconds (1–900) is ended |
 | `/api/acl`, `/api/acl/set`, `/api/acl/delete`, `/api/acl/label`, `/api/acl/meta` | access list management (`config`) |
 
 ## Examples

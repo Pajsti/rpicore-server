@@ -26,15 +26,17 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
-from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge
+from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, check_num, deep_merge
 
 DEFAULTS: dict[str, Any] = {
     "backend":   "cloudflare",       # cloudflare | ngrok | bore
@@ -94,6 +96,14 @@ class TunnelModule(BaseModule):
         description="Cloudflare Tunnel / ngrok — public HTTPS, zero port-forwarding",
         requires_packages=[],        # cloudflared / ngrok installed separately
     )
+    LIMITS = {"ngrok.port": ("Port", 1, 65535), "bore.port": ("Port", 1, 65535)}
+
+    def check_config(self, changed: dict) -> None:
+        if changed.get("backend", "cloudflare") not in ("cloudflare", "ngrok", "bore"):
+            raise ValueError("Typ tunelu musí být cloudflare, ngrok nebo bore")
+        if "cloudflare.routes" in changed:
+            for r in changed["cloudflare.routes"] or []:
+                self._check_route(r.get("service"), r.get("path"), r.get("port"))
 
     def __init__(self, config: dict, event_bus) -> None:
         super().__init__(deep_merge(DEFAULTS, config), event_bus)
@@ -143,17 +153,14 @@ class TunnelModule(BaseModule):
     def _start_cloudflare(self) -> None:
         if not shutil.which("cloudflared"):
             self._print_cf_install_hint()
-            raise FileNotFoundError(
-                "cloudflared not found. See install instructions above."
-            )
+            raise RuntimeError("Chybí program cloudflared, návod k instalaci je v logu")
 
         cfg = self._config["cloudflare"]
         if not cfg.get("tunnel_id"):
-            raise RuntimeError(
-                "No tunnel configured. Run:\n"
-                "  rpicore tunnel cf-login\n"
-                "  rpicore tunnel cf-create <name>"
-            )
+            self.log.error("No tunnel configured. Run:\n"
+                           "  rpicore tunnel cf-login\n"
+                           "  rpicore tunnel cf-create <name>")
+            raise RuntimeError("Cloudflare Tunnel nemá vyplněné ID, bez účtu použij Rychlý tunel")
 
         self._write_cf_config()
         config_path = str(Path(cfg["config_path"]).expanduser())
@@ -296,13 +303,25 @@ class TunnelModule(BaseModule):
 
     # ── route management ──────────────────────────────────────────────────────
 
+    @staticmethod
+    def _check_route(service, path, port) -> None:
+        if not str(service or "").strip():
+            raise ValueError("Zadej název služby")
+        if path and not re.fullmatch(r"/\S*", str(path)):
+            raise ValueError("Cesta musí začínat lomítkem a být bez mezer")
+        check_num(port, "Port", 1, 65535)
+
     def add_route(self, service: str, path: str, port: int) -> None:
+        service, path = str(service or "").strip(), str(path or "").strip()
+        self._check_route(service, path, port)
         routes = self._config["cloudflare"]["routes"]
-        routes = [r for r in routes if r["service"] != service]
-        routes.append({"service": service, "path": path.rstrip("/"), "port": port})
-        self._config["cloudflare"]["routes"] = routes
+        if any(r["service"] == service for r in routes):            # they are removed by the name
+            raise ValueError("Služba s tímhle názvem už v seznamu je")
+        port = int(float(port))
+        self._config["cloudflare"]["routes"] = [
+            *routes, {"service": service, "path": path.rstrip("/") or "/", "port": port}]
         self._persist("cloudflare")
-        self.log.info("Route added: %s → localhost:%d", path, int(port))
+        self.log.info("Route added: %s → localhost:%d", path or "/", port)
         self._reload_if_running()
 
     def remove_route(self, service: str) -> None:
@@ -332,7 +351,7 @@ class TunnelModule(BaseModule):
                 "  ARM install: wget https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-arm.tgz\n"
                 "               tar xzf ngrok-v3-stable-linux-arm.tgz -C /usr/local/bin"
             )
-            raise FileNotFoundError("ngrok not found")
+            raise RuntimeError("Chybí program ngrok, návod k instalaci je v logu")
 
         cfg = self._config["ngrok"]
         if cfg.get("authtoken"):
@@ -391,7 +410,7 @@ class TunnelModule(BaseModule):
                 "  Install: cargo install bore-cli\n"
                 "  OR download ARM binary from https://github.com/ekzhang/bore/releases"
             )
-            raise FileNotFoundError("bore not found")
+            raise RuntimeError("Chybí program bore, návod k instalaci je v logu")
 
         cfg = self._config["bore"]
         args = ["bore", "local", str(cfg["port"]),
@@ -412,8 +431,10 @@ class TunnelModule(BaseModule):
         proc = self._proc
         if not proc:
             return
+        last: deque[str] = deque(maxlen=3)
         for line in proc.stdout:
             line = line.rstrip()
+            last.append(line)
             self.log.debug("[tunnel] %s", line)
             # Cloudflare logs the URL
             if "trycloudflare.com" in line or "https://" in line:
@@ -423,13 +444,13 @@ class TunnelModule(BaseModule):
                             self._public_url = word
                             self._bus.emit("tunnel.started",
                                            {"backend": "cloudflare", "url": word})
-        self._ended(proc)
+        self._ended(proc, last)
 
-    def _ended(self, proc) -> None:
-        """The tunnel program went away by itself."""
+    def _ended(self, proc, last) -> None:
+        """The tunnel program went away by itself. *last* are the lines it said before."""
         if proc is self._proc and not self._stop_event.is_set():
             self._proc, self._public_url = None, ""
-            self.log.error("The tunnel has ended (exit code %s)", proc.wait())
+            self.log.error("The tunnel has ended (exit code %s): %s", proc.wait(), " | ".join(last))
             self._set_status(ModuleStatus.ERROR)
 
     # ── install hints ─────────────────────────────────────────────────────────
@@ -461,7 +482,7 @@ class TunnelModule(BaseModule):
         """
         if not shutil.which("cloudflared"):
             self._print_cf_install_hint()
-            raise FileNotFoundError("cloudflared not found")
+            raise RuntimeError("Chybí program cloudflared, návod k instalaci je v logu")
 
         port = int(port)
         # replace a previous quick tunnel instead of leaking it
@@ -497,7 +518,9 @@ class TunnelModule(BaseModule):
     def _drain(self, proc, found: "queue.Queue | None" = None) -> None:
         """Read everything the program writes, or it would stop at a full pipe. *found* gets the address
         of a quick tunnel, "" = it ended without one."""
+        last: deque[str] = deque(maxlen=3)
         for line in proc.stdout:
+            last.append(line.rstrip())
             self.log.debug("[tunnel] %s", line.rstrip())
             for word in line.split() if found else ():
                 if "trycloudflare.com" in word and word.startswith("https://"):
@@ -505,9 +528,11 @@ class TunnelModule(BaseModule):
                     found = None
                     break
         if found:
+            if not self._stop_event.is_set():
+                self.log.error("The quick tunnel has ended without an address: %s", " | ".join(last))
             found.put("")
         else:
-            self._ended(proc)
+            self._ended(proc, last)
 
     # ── status ─────────────────────────────────────────────────────────────────
 

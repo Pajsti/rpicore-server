@@ -2,7 +2,8 @@
    The UI is written in Czech. In English mode every text that appears on the page is translated with
    the dictionary in window.I18N_EN (i18n/en.json, shared with the Android apps): whole-text match first,
    then a few number patterns, then known phrases inside the text. Elements with translate="no" (song
-   titles, file names, logs…) are left alone. Switching the language reloads the page. */
+   titles, file names, logs…) are left alone, and so is a name put into a message with trRaw(name).
+   Switching the language reloads the page. */
 (function () {
   var KEY = 'rpicore-lang';
   function pick() {
@@ -24,27 +25,40 @@
     }
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', labelButtons); else labelButtons();
-  if (LANG !== 'en') { window.tr = function (s) { return s; }; return; }
+  if (LANG !== 'en') { window.tr = window.trRaw = function (s) { return s; }; return; }
+  window.trRaw = function (s) { return '\uE000' + s + '\uE001'; };        // TR takes the marks off again
 
-  var src = window.I18N_EN || {}, map = new Map(), keys = [];
+  var src = window.I18N_EN || {}, map = new Map(), keys = [], tpl = [];
+  var esc = function (s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); };
   Object.keys(src).forEach(function (k) {
-    var lk = k.toLowerCase(); map.set(lk, src[k]);
+    var lk = k.toLowerCase();
+    // {} = a value inside the text: "Disk už je připojený jinde: {}"
+    if (k.indexOf('{}') >= 0) { tpl.push([new RegExp('^' + k.split('{}').map(esc).join('(.+?)') + '$', 'isu'), src[k]]); return; }
+    map.set(lk, src[k]);
     if (k.length >= 4 || k.indexOf(' ') >= 0) keys.push(lk);
   });
   keys.sort(function (a, b) { return b.length - a.length; });
-  var esc = function (s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); };
+  tpl.sort(function (a, b) { return b[0].source.length - a[0].source.length; });
   // Safari knows (?<!…) only since 16.4 and older ones wouldn't run this file at all, so phrases() looks at
   // the character before by itself
   var RE = keys.length ? new RegExp('(?:' + keys.map(esc).join('|') + ')(?![\\p{L}\\p{N}])', 'giu') : null;
   var IN_WORD = /[\p{L}\p{N}]$/u;
+  var ALONE = /(^|[:,·] )(\p{L}{2,3})(?=$|[:,]| ·)/gu;       // a short word only when it stands alone: "Síť: restartováno"
   var PAT = [
     [/před (\d+) (s|min|h|d)\b/giu, '$1 $2 ago'],
     [/(^|[^\p{L}])za (\d+) (s|min|h|d)\b/giu, '$1in $2 $3'],
     [/Cyklus (\d+) z (\d+)/gu, 'Cycle $1 of $2'],
     [/(^|[^\p{L}])[dD]en (\d+) z (\d+)/gu, '$1day $2 of $3'],
     [/(^|[^\p{L}])Den (\d+)(?!\p{L})/gu, '$1Day $2'],
-    [/(\d+) (skladeb|skladby|skladba|skl\.)(?!\p{L})/gu, function (m, n) { return n + (n === '1' ? ' track' : ' tracks'); }],
+    [/(^|[^\p{L}])den (\d+)(?!\p{L})/gu, '$1day $2'],
+    counted('skladeb|skladby|skladba|skl\\.', 'track'),
+    counted('souborů|soubory|soubor', 'file'),
+    counted('složek|složky|složka', 'folder'),
+    counted('cyklů|cykly|cyklus', 'cycle'),
   ];
+  function counted(forms, en) {
+    return [new RegExp('(\\d+) (?:' + forms + ')(?!\\p{L})', 'gu'), function (m, n) { return n + ' ' + en + (n === '1' ? '' : 's'); }];
+  }
   function cap(srcTxt, t) {
     if (!t || !srcTxt) return t;
     var c0 = srcTxt[0], up = c0 !== c0.toLowerCase();
@@ -63,17 +77,33 @@
     }
     return out + s.slice(at);
   }
+  // a value inside a text: a known word is translated, a path or a name isn't
+  function value(v) { var t = map.get(v.toLowerCase()); return t === undefined ? v : cap(v, t); }
+  function template(s) {
+    for (var i = 0; i < tpl.length; i++) {
+      var m = tpl[i][0].exec(s), n = 0;
+      if (m) return tpl[i][1].replace(/\{\}/g, function () { return value(m[++n] || ''); });
+    }
+  }
   var cache = new Map();
   function TR(s) {
+    if (s && s.indexOf('\uE000') >= 0) {
+      var kept = [];
+      s = TR(s.replace(/\uE000([^\uE001]*)\uE001/g, function (m, v) { kept.push(v); return '\uE002'; }));
+      return s.replace(/\uE002/g, function () { return kept.shift(); });
+    }
     if (!s || !/\p{L}/u.test(s)) return s;
     var c = cache.get(s); if (c !== undefined) return c;
     var core = s.trim(), lead = s.slice(0, s.indexOf(core)), trail = s.slice(lead.length + core.length), out;
     var ex = map.get(core.toLowerCase());
+    if (ex === undefined) ex = template(core);
     if (ex !== undefined) out = cap(core, ex);
     else {
       out = core;
       PAT.forEach(function (p) { out = out.replace(p[0], p[1]); });
+      out = out.replace(ALONE, function (m, before, w) { return before + value(w); });
       if (RE) out = phrases(out);
+      out = out.replace(/„([^“”]*)“/g, '“$1”');
     }
     out = lead + out + trail;
     if (cache.size < 6000) cache.set(s, out);

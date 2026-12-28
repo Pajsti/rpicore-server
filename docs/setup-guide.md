@@ -149,7 +149,7 @@ rpicore shell
 » config media bluetooth.enabled true
 » config media bluetooth.mac AA:BB:CC:DD:EE:FF
 » restart media
-» media radio play "BBC Radio 1"
+» media radio play "Radio Paradise"
 » media volume 70
 ```
 

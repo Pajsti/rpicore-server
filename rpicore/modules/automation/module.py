@@ -19,7 +19,7 @@ import json, logging, subprocess, threading, time, uuid
 from dataclasses import dataclass, field
 from typing import Any
 from rpicore.core.lastruns import LastRuns
-from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge, num
+from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, check_num, deep_merge, num
 
 log = logging.getLogger("rpicore.automation")
 
@@ -182,47 +182,72 @@ class AutomationModule(BaseModule):
 
     # ── GPIO setup ────────────────────────────────────────────────────────────
 
+    def check_config(self, changed: dict) -> None:
+        for key in ("gpio.outputs", "gpio.inputs"):
+            for pin in changed.get(key) or []:
+                self._check_pin(pin)
+                if key == "gpio.outputs":
+                    self._check_no_button(pin)
+
+    def _check_pin(self, pin) -> int:
+        """Raises for a pin that isn't there, and for the feeder's relay: here it would open without a time limit."""
+        check_num(pin, "GPIO pin", 0, 27)
+        pin = int(float(pin))
+        if str(pin) == str(self._setting_of("fishfeeder", "relay_pin", 17)):
+            raise ValueError("Na tomhle pinu je relé krmítka")
+        return pin
+
+    def _check_no_button(self, pin) -> None:
+        """Raises for a pin with a button: a low output looks like a press, and a pressed button shorts a high one."""
+        for sw in self._switches.values():
+            if str(sw.pin) == str(int(float(pin))):
+                raise ValueError(f"Na tomhle pinu je tlačítko „{sw.name}“")
+
     def _setup_gpio(self) -> None:
         if not HAS_GPIO:
             return
-        for pin in self._config["gpio"]["outputs"]:
-            self._setup_out(int(pin))
-        for pin in self._config["gpio"]["inputs"]:
-            self._safe_setup(int(pin), GPIO.IN, pull_up_down=GPIO.PUD_DOWN)
+        for pin in self._config["gpio"]["outputs"] or []:
+            self._safe_setup(pin, GPIO.OUT)
+        for pin in self._config["gpio"]["inputs"] or []:
+            self._safe_setup(pin, GPIO.IN, pull_up_down=GPIO.PUD_DOWN)
         for sw in self._switches.values():
             self._setup_switch(sw)
 
     def _setup_switch(self, sw: PinSwitch) -> None:
         self._safe_setup(sw.pin, GPIO.IN, pull_up_down=GPIO.PUD_UP if sw.pull == "up" else GPIO.PUD_DOWN)
 
-    def _safe_setup(self, pin: int, mode, **kw) -> None:
-        try:
+    def _claim(self, pin, mode, **kw) -> int:
+        pin = self._check_pin(pin)
+        if HAS_GPIO and not (mode == GPIO.OUT and pin in self._out_pins):
             GPIO.setup(pin, mode, **kw)
             self._claimed_pins.add(pin)
+            (self._out_pins.add if mode == GPIO.OUT else self._out_pins.discard)(pin)
+        return pin
+
+    def _safe_setup(self, pin, mode, **kw) -> None:
+        try:
+            self._claim(pin, mode, **kw)
         except Exception as exc:
             self.log.error("GPIO setup pin %s failed: %s", pin, exc)
 
-    def _setup_out(self, pin: int) -> None:
-        if pin not in self._out_pins:
-            self._safe_setup(pin, GPIO.OUT)
-            self._out_pins.add(pin)
-
     def gpio_write(self, pin: int, value: bool) -> None:
-        pin = int(pin)
+        pin = self._check_pin(pin)
+        self._check_no_button(pin)
         if HAS_GPIO:
-            self._setup_out(pin)   # writing to an un-configured pin raises in RPi.GPIO
+            self._claim(pin, GPIO.OUT)          # writing to an un-configured pin raises in RPi.GPIO
             GPIO.output(pin, GPIO.HIGH if value else GPIO.LOW)
         self.log.debug("GPIO %d → %s", pin, "HIGH" if value else "LOW")
         self._bus.emit("gpio.write", {"pin": pin, "value": value})
 
     def gpio_read(self, pin: int) -> int:
-        pin = int(pin)
-        if HAS_GPIO:
-            if pin not in self._claimed_pins:
-                up = any(sw.pin == pin and sw.pull == "up" for sw in self._switches.values())
-                self._safe_setup(pin, GPIO.IN, pull_up_down=GPIO.PUD_UP if up else GPIO.PUD_DOWN)
-            return GPIO.input(pin)
-        return 0
+        if pin not in self._claimed_pins:
+            pin = self._check_pin(pin)
+        if not HAS_GPIO:
+            return 0
+        if pin not in self._claimed_pins:
+            up = any(sw.pin == pin and sw.pull == "up" for sw in self._switches.values())
+            self._claim(pin, GPIO.IN, pull_up_down=GPIO.PUD_UP if up else GPIO.PUD_DOWN)
+        return GPIO.input(pin)
 
     # ── rule poll loop ────────────────────────────────────────────────────────
 
@@ -248,8 +273,29 @@ class AutomationModule(BaseModule):
             pin, _, value = spec.partition(":")
             if not pin.strip().isdigit() or value.upper() not in ("HIGH", "LOW", "1", "0"):
                 raise ValueError("Pin zadej jako gpio:22:HIGH nebo gpio:22:LOW")
+            self._check_pin(pin)
         elif kind != "event" or not spec:
             raise ValueError("Neznámý spouštěč, použij time:, interval:, gpio: nebo event:")
+
+    def _check_action(self, action: str) -> None:
+        """Raises when the action could never work."""
+        kind, _, spec = action.partition(":")
+        what, _, rest = spec.partition(":")
+        if kind == "gpio":
+            pin, _, value = rest.partition(":")
+            if what != "set" or value.upper() not in ("HIGH", "LOW", "1", "0", "TRUE", "FALSE"):
+                raise ValueError("Pin zadej jako gpio:set:18:HIGH nebo gpio:set:18:LOW")
+            self._check_no_button(self._check_pin(pin))
+        elif kind == "module":
+            ask = {"module": what, "method": rest, "ok": True}      # stays when there is no manager to ask
+            self._bus.emit("_core.check_call", ask)
+            if not rest or not ask["ok"]:
+                raise ValueError("Takový modul nebo funkce neexistuje, zadej třeba module:fishfeeder:feed_now")
+        elif kind == "camera":
+            if what not in ("home", "away", "toggle", "clip") or rest and (what != "clip" or num(rest, 0) < 1):
+                raise ValueError("Kamera umí camera:home, camera:away, camera:toggle a camera:clip:60")
+        elif not (kind == "event" and what == "emit" and rest or kind == "shell" and spec.strip()):
+            raise ValueError("Neznámá akce, použij gpio:set:, module:, camera:, event:emit: nebo shell:")
 
     def _log_once(self, key: str, name: str, exc: Exception | None) -> None:
         """The loops run many times a second, so an error that lasts is logged only once."""
@@ -479,8 +525,9 @@ class AutomationModule(BaseModule):
     def add_rule(self, name: str, trigger: str, action: str) -> Rule:
         name, trigger, action = name.strip(), trigger.strip(), action.strip()
         if not name or not trigger or not action:
-            raise ValueError("Vyplň název, trigger i akci")
+            raise ValueError("Vyplň název, spouštěč i akci")
         self._check_trigger(trigger)
+        self._check_action(action)
         rule = Rule(id=str(uuid.uuid4())[:8], name=name, trigger=trigger, action=action)
         self._since[rule.id] = time.time()
         self._rules[rule.id] = rule
@@ -517,15 +564,26 @@ class AutomationModule(BaseModule):
                    on_single: str = "", on_double: str = "", on_triple: str = "",
                    on_hold: str = "", pull: str = "up",
                    hold_time_ms: int = 1000) -> dict:
-        pin = int(pin)
+        name, actions = name.strip(), [(a or "").strip() for a in (on_single, on_double, on_triple, on_hold)]
         if not name:
             raise ValueError("Vyplň název")
+        pin, pull = self._check_pin(pin), "down" if pull == "down" else "up"
+        for other in self._switches.values():
+            if other.pin == pin and other.pull != pull:         # the other resistor would look like a press of that one
+                raise ValueError(f"Na tomhle pinu je tlačítko „{other.name}“ s jiným zapojením")
+        if str(pin) in map(str, self._config["gpio"]["outputs"] or []):
+            raise ValueError("Tenhle pin je nastavený jako výstup")
+        check_num(hold_time_ms, "Podržení (ms)", 100, 60_000)
+        if not any(actions):
+            raise ValueError("Vyplň aspoň jednu akci")
+        for action in filter(None, actions):
+            self._check_action(action)
         sw = PinSwitch(
             id=str(uuid.uuid4())[:8],
             name=name, pin=pin, pull=pull,
-            on_single=on_single, on_double=on_double,
-            on_triple=on_triple, on_hold=on_hold,
-            hold_time_ms=hold_time_ms,
+            on_single=actions[0], on_double=actions[1],
+            on_triple=actions[2], on_hold=actions[3],
+            hold_time_ms=int(float(hold_time_ms)),
         )
         if HAS_GPIO:
             self._setup_switch(sw)

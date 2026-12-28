@@ -13,6 +13,8 @@ Features:
 from __future__ import annotations
 
 import json
+import math
+import re
 import threading
 import time
 import urllib.error
@@ -82,6 +84,16 @@ class SmartHomeModule(BaseModule):
         description="Home Assistant integration + sensor polling + smart rules",
         requires_packages=["python3-smbus2"],
     )
+    LIMITS = {
+        "ha.poll_interval":      ("Interval čtení (s)", 1, 86400),
+        "sensors.poll_interval": ("Interval čtení (s)", 1, 86400),
+        "mqtt.port":             ("Port MQTT", 1, 65535),
+    }
+
+    def check_config(self, changed: dict) -> None:
+        url = str(changed.get("ha.url") or "").strip()
+        if url and not re.match(r"https?://[^/\s]+", url):
+            raise ValueError("Adresu Home Assistantu zadej i s http://, třeba http://192.168.1.5:8123")
 
     def __init__(self, config: dict, event_bus) -> None:
         super().__init__(deep_merge(DEFAULTS, config), event_bus)
@@ -167,9 +179,14 @@ class SmartHomeModule(BaseModule):
             with urllib.request.urlopen(req, timeout=10) as resp:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"HA API {exc.code}: {exc.reason}") from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError(f"HA unreachable: {exc.reason}") from exc
+            raise RuntimeError({401: "Home Assistant nepřijal token",
+                                404: "Home Assistant tuhle entitu nebo službu nezná"}
+                               .get(exc.code, f"Home Assistant odpověděl chybou {exc.code}")) from exc
+        except OSError as exc:                          # refused, timed out, unknown name
+            self.log.debug("Home Assistant: %s", exc)
+            raise RuntimeError("Home Assistant neodpovídá, zkontroluj adresu") from exc
+        except ValueError as exc:                       # not JSON
+            raise RuntimeError("Na téhle adrese není Home Assistant") from exc
 
     def ha_get_state(self, entity_id: str) -> dict:
         return self._ha_request("GET", f"/api/states/{entity_id}")
@@ -330,8 +347,8 @@ class SmartHomeModule(BaseModule):
                 elif len(parts) == 2:
                     domain, service = parts
                     self.ha_call_service(domain, service)
-            elif action.startswith("event:"):
-                self._bus.emit(action[6:], {"entity": entity, "value": value})
+            elif action.startswith("event:"):       # "event:emit:x" is how Automation writes it
+                self._bus.emit(action[6:].removeprefix("emit:"), {"entity": entity, "value": value})
             elif action.startswith("shell:"):
                 import subprocess
                 subprocess.Popen(action[6:], shell=True)
@@ -345,6 +362,15 @@ class SmartHomeModule(BaseModule):
     def add_rule(self, name: str, entity: str, operator: str,
                  value: Any, action: str, cooldown: float = 60.0) -> SmartRule:
         import uuid
+        name, entity, action = name.strip(), entity.strip(), action.strip()
+        value = value.strip() if isinstance(value, str) else value
+        if not name or not entity or value in ("", None) or not action:
+            raise ValueError("Vyplň název, entitu, hodnotu i akci")
+        if operator in (">", "<", ">=", "<="):
+            value = str(value).replace(",", ".")
+            if not math.isfinite(num(value, math.inf)):
+                raise ValueError("Hodnotu zadej jako číslo")
+        self._check_action(action)
         rule = SmartRule(
             id=str(uuid.uuid4())[:8],
             name=name, entity=entity, operator=operator,
@@ -358,8 +384,18 @@ class SmartHomeModule(BaseModule):
                       name, entity, operator, value, action)
         return rule.to_dict()
 
+    @staticmethod
+    def _check_action(action: str) -> None:
+        """Raises when the action could never work."""
+        kind, _, spec = action.partition(":")
+        if kind == "ha":
+            if len(spec.split("/")) not in (2, 3) or not all(spec.split("/")):
+                raise ValueError("Akci zadej jako ha:light/turn_on/light.obyvak")
+        elif kind not in ("event", "shell") or not spec.strip():
+            raise ValueError("Neznámá akce, použij ha:, event: nebo shell:")
+
     def remove_rule(self, rule_id: str) -> None:
-        del self._rules[rule_id]
+        self._rules.pop(rule_id, None)
         self._persist_rules()
 
     def _persist_rules(self) -> None:
@@ -421,10 +457,21 @@ class SmartHomeModule(BaseModule):
 
     # ── queries ────────────────────────────────────────────────────────────────
 
+    def _watched(self) -> set[str]:
+        s, ha = self._config["sensors"], self._config["ha"]
+        names = set(ha.get("entities") or []) if ha.get("enabled") else set()
+        if s["dht22"].get("enabled"):
+            names |= {"sensor.temperature", "sensor.humidity"}
+        if s["bmp280"].get("enabled"):
+            names.add("sensor.bmp280_temp")
+        return names
+
     def get_overview(self) -> dict:
-        """Latest values with units for the dashboard."""
-        out = {}
-        for ent, val in self._latest.items():
+        """Latest values with units for the dashboard; not of what isn't watched any more."""
+        out, watched = {}, self._watched()
+        for ent, val in list(self._latest.items()):
+            if ent not in watched:
+                continue
             hist = self._history.get(ent)
             out[ent] = {"value": val, "unit": hist[-1]["unit"] if hist else "",
                         "ts": hist[-1]["ts"] if hist else None}
@@ -433,7 +480,7 @@ class SmartHomeModule(BaseModule):
     def get_latest(self, entity: str | None = None) -> dict:
         if entity:
             return {entity: self._latest.get(entity)}
-        return dict(self._latest)
+        return {ent: val for ent, val in list(self._latest.items()) if ent in self._watched()}
 
     def get_history(self, entity: str, limit: int = 20) -> list[dict]:
         dq = self._history.get(entity, deque())

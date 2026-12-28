@@ -9,14 +9,14 @@ WebUI Module v3.0
 - All API/page routes protected by auth middleware + per-IP permissions
 """
 from __future__ import annotations
-import hashlib, hmac, html as _html, ipaddress, json, logging, os, re, queue, secrets, socket, stat, threading, time, subprocess, mimetypes
+import hashlib, hmac, html as _html, ipaddress, json, logging, os, re, queue, secrets, signal, socket, stat, threading, time, subprocess, mimetypes
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, parse_qs, quote
 from rpicore.core.files import write_atomic
 from rpicore.core.http_server import LOOPBACK as _LOOPBACK, BoundedServer as _Server
-from rpicore.modules.base import BaseModule, ModuleInfo, num
+from rpicore.modules.base import BaseModule, ModuleInfo, num, why
 
 try:
     from rpicore.core.logger import LOG_FILE
@@ -281,6 +281,10 @@ ALL_PERMS = [
     "cast",           # google cast control
     "feeder",         # fish feeder (feed now, schedule)
 ]
+
+_PERM_NAMES = {"view_stream": "Stream kamery", "console": "Konzole / logy", "modules": "Správa modulů", "config": "Konfigurace",
+               "files": "Soubory", "recording": "Nahrávání", "snapshot": "Snímky", "motion": "Režim kamery / pohyb",
+               "cast": "Google Cast", "feeder": "Krmítko"}
 
 # /api/call → the right each module method needs. Modules run as root and many of their methods
 # can start a command, publish a port or create an account, so this is an allow-list: whatever
@@ -657,8 +661,8 @@ _LOGIN_HTML = """<!DOCTYPE html>
 <!--I18N-->
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-:root{--bg:#16181b;--card:#1f2226;--line:#2d3137;--accent:#2f8cff;--ring:rgba(47,140,255,.28);--text:#e4e6e9;--muted:#969ca4;--red:#e5675d;--bw:1px}
-@media (prefers-color-scheme:light){:root{--bg:#f1f2f4;--card:#fff;--line:#cbd0d6;--accent:#1672e6;--ring:rgba(22,114,230,.22);--text:#1b1e22;--muted:#596068;--red:#c8463b;--bw:2px}}
+:root{color-scheme:dark;--bg:#16181b;--card:#1f2226;--line:#2d3137;--accent:#2f8cff;--ring:rgba(47,140,255,.28);--text:#e4e6e9;--muted:#969ca4;--red:#e5675d;--bw:1px}
+@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f1f2f4;--card:#fff;--line:#cbd0d6;--accent:#1672e6;--ring:rgba(22,114,230,.22);--text:#1b1e22;--muted:#596068;--red:#c8463b;--bw:2px}}
 html,body{height:100%}
 body{background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;align-items:center;justify-content:center;padding:16px}
 .wrap{width:100%;max-width:380px}
@@ -807,9 +811,20 @@ _PORTAL_JS = """(function(){{
 # Minimal service worker: makes the dashboard installable as an app and shows
 # an offline note instead of the browser error page. It only touches page
 # navigations — API calls, the camera stream and log streams go straight out.
-_SW_JS = """const OFFLINE = '<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">' +
-  '<title>RPIcore</title><body style="font:16px system-ui;background:#0d1017;color:#e6e9ef;display:grid;place-items:center;height:100vh;margin:0;text-align:center">' +
-  '<div><h2>RPIcore je nedostupné</h2><p>Zkontroluj připojení k síti (nebo Tailscale).</p><p><a style="color:#7c6dfa" href="">Zkusit znovu</a></p></div>';
+_SW_JS = """// Shown when the server can't be reached, so everything it needs is in here.
+const OFFLINE = `<!doctype html><html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RPIcore</title>
+<style>:root{color-scheme:dark;--bg:#16181b;--text:#e4e6e9;--muted:#969ca4;--accent:#2f8cff}
+@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f1f2f4;--text:#1b1e22;--muted:#596068;--accent:#1672e6}}
+body{font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);display:grid;place-items:center;height:100vh;margin:0;text-align:center}
+p{color:var(--muted)}a{display:inline-block;background:var(--accent);color:#fff;text-decoration:none;font-weight:600;padding:12px 22px;border-radius:10px}</style></head>
+<body><div><h2 id="h">RPIcore je nedostupné</h2><p id="t">Zkontroluj připojení k síti (nebo Tailscale).</p><a id="a" href="">Zkusit znovu</a></div>
+<script>let l; try { l = localStorage.getItem('rpicore-lang'); } catch (e) {}
+if ((l || (/^(cs|sk)/i.test(navigator.language) ? 'cs' : 'en')) === 'en') {
+  document.documentElement.lang = 'en'; h.textContent = "Can't reach RPIcore";
+  t.textContent = 'Check your network connection (or Tailscale).'; a.textContent = 'Try again';
+}
+setInterval(() => fetch('/login', {cache: 'no-store'}).then(r => { if (r.ok) location.reload(); }).catch(() => {}), 4000);
+</script></body></html>`;
 self.addEventListener('install', e => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', e => {
@@ -818,6 +833,17 @@ self.addEventListener('fetch', e => {
     new Response(OFFLINE, {headers: {'Content-Type': 'text/html; charset=utf-8'}})));
 });
 """
+
+# the picture over the whole window; the text is behind it
+_CAMERA_HTML = """<!DOCTYPE html><html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kamera</title><style>html,body{height:100%;margin:0;background:#000;overflow:hidden}
+img{position:relative;display:block;width:100%;height:100%;object-fit:contain}
+p{position:fixed;inset:0;display:grid;place-items:center;margin:0;padding:20px;color:#9aa0a6;font:16px system-ui,sans-serif;text-align:center}</style></head>
+<body><p id="t">Čekám na obraz…</p><img id="i" src="/rpicore/videostream/mjpeg" alt="">
+<script>i.onerror = () => {
+  t.textContent = 'Kamera teď nemá obraz'; i.style.visibility = 'hidden';
+  setTimeout(() => { i.style.visibility = ''; i.src = '/rpicore/videostream/mjpeg?' + Date.now(); }, 5000);
+};</script></body></html>"""
 
 
 # ── Main request handler ──────────────────────────────────────────────────────
@@ -920,7 +946,7 @@ class _H(BaseHTTPRequestHandler):
         """Return True if allowed. Sends 403 JSON and returns False if not."""
         if self._cli() or _acl.has_perm(self._client_ip(), perm):
             return True
-        self._json({"ok": False, "error": f"Nemáš oprávnění: {perm}", "perm": perm}, 403)
+        self._json({"ok": False, "error": f"Nemáš oprávnění: {_PERM_NAMES.get(perm, perm)}", "perm": perm}, 403)
         return False
 
     def _login_redirect(self):
@@ -977,14 +1003,8 @@ class _H(BaseHTTPRequestHandler):
         # camera proxy routes must be matched before the /rpicore SPA catch-all
         if p == "/rpicore/videostream":
             if not self._require_perm("view_stream"): return
-            stream_html = (
-                b"<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
-                + _ICON_LINKS.encode() +
-                b"<title>Kamera</title><style>*{margin:0;padding:0;background:#000}"
-                b"img{width:100vw;height:100vh;object-fit:contain}</style></head><body>"
-                b"<img src='/rpicore/videostream/mjpeg' alt='kamera'></body></html>"
-            )
-            return self._send(200, "text/html; charset=utf-8", stream_html)
+            page = _CAMERA_HTML.replace("<title>", _ICON_LINKS + _i18n_scripts(_CAMERA_HTML) + "<title>")
+            return self._send(200, "text/html; charset=utf-8", page.encode())
         if p in ("/rpicore/videostream/mjpeg", "/camera-stream"):
             if not self._require_perm("view_stream"): return
             return self._proxy_camera_stream(low=qs.get("q", [""])[0] == "low")
@@ -1233,6 +1253,7 @@ class _H(BaseHTTPRequestHandler):
             s.close()
             return self._json({"ok": False, "error": f"Kamera nedostupná: {e}"}, 503)
         try:
+            s.settimeout(12)                     # a camera that has just been turned on needs a while
             s.sendall(f"GET /stream?token={quote(tok)}{'&q=low' if low else ''} HTTP/1.0\r\n"
                       "Host: localhost\r\n\r\n".encode())
             buf = b""
@@ -1279,7 +1300,7 @@ class _H(BaseHTTPRequestHandler):
         try:
             q = cam.audio_subscribe()
         except RuntimeError as e:
-            return self._json({"ok": False, "error": str(e)}, 503)
+            return self._json({"ok": False, "error": why(e)}, 503)
         try:
             self.send_response(200)
             self.send_header("Content-Type", "audio/mpeg")
@@ -1523,7 +1544,8 @@ class WebuiModule(BaseModule):
         if event.startswith(_EVENT_SKIP):
             return
         now = time.time()
-        if event.startswith("system.alert."):          # emituje se každých 10 s nad prahem
+        # tyhle se emitují při každém měření nad prahem
+        if event.startswith("system.alert.") or event == "system.throttle_needed":
             if now - self._ev_alert_at.get(event, 0) < _ALERT_COOLDOWN_S:
                 return
             self._ev_alert_at[event] = now
@@ -1627,7 +1649,7 @@ class WebuiModule(BaseModule):
             else:
                 return {"ok": False, "error": "unknown target"}
         except ValueError as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": why(e)}
         return {"ok": True}
 
     # ── HTML builder ─────────────────────────────────────────────────────────
@@ -1743,6 +1765,10 @@ class WebuiModule(BaseModule):
             out["config_broken"] = broken
         if clim and clim.get("enabled"):
             out["climate"] = clim
+        cam = mgr._loaded.get("camera")
+        if (cam and cam.status.value == "running" and perms is not None
+                and "view_stream" in perms):
+            out["camera"] = cam.live_state()
         ff = mgr._loaded.get("fishfeeder")
         if ff and perms is not None and "feeder" in perms:
             try:
@@ -1847,7 +1873,7 @@ class WebuiModule(BaseModule):
                 lines = [l for l in lines if mod_filter.lower() in l.lower()]
             return {"lines": lines}
         except Exception as e:
-            return {"lines": [], "error": str(e)}
+            return {"lines": [], "error": why(e)}
 
     def _api_get_config(self, module):
         mgr = self._manager
@@ -1861,11 +1887,13 @@ class WebuiModule(BaseModule):
         mgr = self._manager
         if not mgr: return {"ok": False, "error": "no manager"}
         if module == "webui" and {k.split(".")[0] for k in body} & {"password", "password_hash", "gateway_password_hash"}:
-            return {"ok": False, "error": "Heslo měň přes System → Zabezpečení"}
+            return {"ok": False, "error": "Heslo měň přes Systém › Zabezpečení"}
+        if module not in mgr.available_modules():
+            return {"ok": False, "error": "Takový modul neexistuje"}
+        body = {k: v for k, v in body.items() if v != "•••"}      # a password sent back unchanged
         try:
+            mgr.check_config(module, body)                        # before any of it is stored
             for dotkey, val in body.items():
-                if val == "•••":
-                    continue          # redacted placeholder sent back unchanged
                 parts = dotkey.split(".")
                 mgr._config.set("modules", module, *parts, val)
                 if module in mgr._loaded:
@@ -1883,7 +1911,7 @@ class WebuiModule(BaseModule):
                     self.log.warning("%s config hook: %s", module, e)
             return {"ok": True}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": why(e)}
 
     def _api_module_action(self, body):
         mgr    = self._manager
@@ -1909,7 +1937,7 @@ class WebuiModule(BaseModule):
             else: return {"ok": False, "error": f"unknown: {action}"}
             return {"ok": True}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": why(e)}
 
     def _api_module_methods(self, name: str) -> dict:
         import inspect
@@ -1939,7 +1967,10 @@ class WebuiModule(BaseModule):
         kwargs = body.get("kwargs", {}) or {}
         if not mgr: return {"ok": False, "error": "no manager"}
         if module not in mgr._loaded:
-            return {"ok": False, "error": f"Modul '{module}' není načtený"}
+            # a tunnel without an account needs no settings, and without them the module can't be started
+            if module != "tunnel" or method not in ("quick_tunnel", "add_route", "remove_route"):
+                return {"ok": False, "error": f"Modul '{module}' není načtený"}
+            mgr.load(module)
         mod = mgr._loaded[module]
         if (method.startswith("_") or method in ("start", "stop", "restart", "load", "unload", "configure")
                 or not callable(getattr(mod, method, None))):
@@ -1949,19 +1980,40 @@ class WebuiModule(BaseModule):
             secret = module == "webui" or method in ("get_status_info", "get_config")
             return {"ok": True, "result": _redact(result) if secret else result}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": why(e)}
 
     def _api_shell(self, body):
         cmd = str(body.get("cmd", "")).strip()
         if not cmd: return {"ok": False, "error": "empty"}
         try:
-            r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=60)
-            return {"ok": True, "stdout": r.stdout[-200_000:], "stderr": r.stderr[-50_000:],
-                    "exit_code": r.returncode}
-        except subprocess.TimeoutExpired:
-            return {"ok": False, "error": "timeout (60 s)"}
+            # a group of its own, so that everything the command has started can be ended with it
+            proc = subprocess.Popen(cmd, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
+            late = False
+            try:
+                out, err = proc.communicate(timeout=num(body.get("timeout"), 60, 1, 900))
+            except subprocess.TimeoutExpired:
+                late = True
+                self._end_group(proc, "SIGTERM")
+                try:
+                    out, err = proc.communicate(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self._end_group(proc, "SIGKILL")
+                    out, err = proc.communicate(timeout=3)
+            res = {"ok": not late, "stdout": out[-200_000:], "stderr": err[-50_000:], "exit_code": proc.returncode}
+            return {**res, "error": "Příkaz běžel příliš dlouho, proto byl ukončen"} if late else res
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": why(e)}
+
+    @staticmethod
+    def _end_group(proc: subprocess.Popen, name: str) -> None:
+        try:
+            if hasattr(os, "killpg"):
+                os.killpg(proc.pid, getattr(signal, name))
+            else:
+                proc.kill()
+        except ProcessLookupError:
+            pass
 
     def _api_server_action(self, body):
         action = body.get("action", "")
@@ -2073,7 +2125,7 @@ class WebuiModule(BaseModule):
         try:
             return {"ok": True, "path": getattr(self._cam(), method)()}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": why(e)}
 
     def _api_camera_mode(self, body):
         try:
@@ -2086,7 +2138,7 @@ class WebuiModule(BaseModule):
                 return {"ok": True, "mode": mode}
             return {"ok": False, "error": f"invalid mode: {mode}"}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": why(e)}
 
     # ── Wake-on-LAN ───────────────────────────────────────────────────────────
 
@@ -2108,6 +2160,8 @@ class WebuiModule(BaseModule):
             return {"ok": False, "error": f"Neplatná MAC: {body.get('mac', '')}"}
         if port != int(port) or not 1 <= port <= 65535:
             return {"ok": False, "error": "Port musí být číslo 1–65535"}
+        if not self._is_ipv4(bcast):
+            return {"ok": False, "error": "Broadcast zadej jako IP adresu, třeba 192.168.1.255"}
         try:
             pkt = bytes.fromhex("ff" * 6 + mac.replace(":", "") * 16)
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -2115,7 +2169,14 @@ class WebuiModule(BaseModule):
                 s.sendto(pkt, (str(bcast), int(port)))
             return {"ok": True, "message": f"WOL odesláno na {mac}"}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": why(e)}
+
+    @staticmethod
+    def _is_ipv4(text) -> bool:
+        try:
+            return bool(ipaddress.IPv4Address(str(text)))
+        except ValueError:
+            return False
 
     def _api_wol_devices(self):
         try:
@@ -2131,13 +2192,15 @@ class WebuiModule(BaseModule):
             return {"ok": False, "error": "Neplatná MAC"}
         devices = [d for d in devices if self._clean_mac(d.get("mac", "")) != mac]
         if body.get("action", "save") == "save":
+            if body.get("broadcast") and not self._is_ipv4(body["broadcast"]):
+                return {"ok": False, "error": "Broadcast zadej jako IP adresu, třeba 192.168.1.255"}
             devices.append({"name": str(body.get("name") or mac)[:64], "mac": mac,
                             "broadcast": body.get("broadcast") or "255.255.255.255"})
         try:
             write_atomic(self._WOL_FILE, json.dumps(devices, indent=2))
             return {"ok": True, "devices": devices}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": why(e)}
 
     # ── files (camera recordings / snapshots) ─────────────────────────────────
 
@@ -2181,7 +2244,7 @@ class WebuiModule(BaseModule):
                     if stat.S_ISREG(s.st_mode):
                         entries.append((f, s))
         except OSError as e:
-            return {"files": [], "folder": str(base), "error": str(e)}
+            return {"files": [], "folder": str(base), "error": why(e)}
         entries.sort(key=lambda x: x[1].st_mtime, reverse=True)
         total = 0
         for f, s in entries:
@@ -2249,7 +2312,7 @@ class WebuiModule(BaseModule):
             p.unlink()
             return {"ok": True}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": why(e)}
 
     @staticmethod
     def _fmt_size(n: float) -> str:

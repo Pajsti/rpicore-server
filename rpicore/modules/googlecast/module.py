@@ -31,7 +31,7 @@ import threading
 import time
 from typing import Any
 
-from rpicore.modules.base import BaseModule, ModuleInfo
+from rpicore.modules.base import BaseModule, ModuleInfo, num
 
 DEFAULTS: dict[str, Any] = {
     "auto_discover":     True,
@@ -69,9 +69,8 @@ class GooglecastModule(BaseModule):
             import pychromecast  # noqa: F401
         except ImportError:
             # raising marks the module as "error" so the dashboard offers the install button
-            raise RuntimeError(
-                "pychromecast not installed — ~/.rpicore-venv/bin/pip install pychromecast"
-            )
+            self.log.error("pychromecast not installed — ~/.rpicore-venv/bin/pip install pychromecast")
+            raise RuntimeError("Chybí knihovna pychromecast, nainstaluješ ji v panelu na stránce Google Cast") from None
 
         self._stop_event.clear()
 
@@ -128,8 +127,8 @@ class GooglecastModule(BaseModule):
         Supports both pychromecast ≥10 (CastBrowser) and older API.
         """
         if not self._discover_lock.acquire(blocking=False):
-            self.log.debug("Discovery already in progress, skipping")
-            return
+            with self._discover_lock:           # somebody is looking already, wait for what it finds
+                return
         try:
             import pychromecast
             timeout = self._config.get("discovery_timeout", 10)
@@ -282,7 +281,7 @@ class GooglecastModule(BaseModule):
 
     def _get(self, name: str):
         if name not in self._cast_devices:
-            raise KeyError(f"Device '{name}' not found. Run discover() first.")
+            raise RuntimeError("Tohle zařízení teď v síti není, zkus Hledat")
         return self._cast_devices[name]
 
     def discover(self) -> list[dict]:
@@ -292,17 +291,23 @@ class GooglecastModule(BaseModule):
 
     # ── playback ──────────────────────────────────────────────────────────────
 
+    def _playing(self, device: str):
+        cc = self._get(device)
+        if cc.is_idle:                          # there is nobody to take the command
+            raise RuntimeError("Na tomhle zařízení teď nic nehraje")
+        return cc.media_controller
+
     def play(self, device: str) -> None:
-        self._get(device).media_controller.play()
+        self._playing(device).play()
 
     def pause(self, device: str) -> None:
-        self._get(device).media_controller.pause()
+        self._playing(device).pause()
 
     def stop_playback(self, device: str) -> None:
-        self._get(device).media_controller.stop()
+        self._playing(device).stop()
 
     def set_volume(self, device: str, vol: int) -> None:
-        self._get(device).set_volume(max(0, min(100, vol)) / 100)
+        self._get(device).set_volume(num(vol, 0, 0, 100) / 100)
 
     def mute(self, device: str, muted: bool = True) -> None:
         self._get(device).set_volume_muted(muted)
@@ -316,6 +321,8 @@ class GooglecastModule(BaseModule):
                  content_type: str = "video/mp4",
                  title: str = "rpicore") -> None:
         """Cast any URL (video, audio) to a device."""
+        if not str(url).startswith(("http://", "https://")):
+            raise ValueError("Adresa musí začínat http:// nebo https://")
         cc = self._get(device)
         mc = cc.media_controller
         mc.play_media(url, content_type, title=title)

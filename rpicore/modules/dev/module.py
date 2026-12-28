@@ -158,6 +158,13 @@ class DevModule(BaseModule):
         version="0.3.0",
         description="HTTP file server + script runner + process manager + webhook",
     )
+    LIMITS = {"http.port": ("Port", 1, 65535)}
+
+    def check_config(self, changed: dict) -> None:
+        self._check_port(changed.get("http.port"))
+        root = changed.get("http.root_dir")
+        if root is not None and (not str(root).strip() or len(Path(str(root)).expanduser().resolve().parts) < 2):
+            raise ValueError("Zadej složku, celý disk sdílet nejde")
 
     def __init__(self, config: dict, event_bus) -> None:
         super().__init__(deep_merge(DEFAULTS, config), event_bus)
@@ -202,8 +209,13 @@ class DevModule(BaseModule):
     def _start_http(self) -> None:
         handler = type("Handler", (_DevHTTPHandler,), {"dev_module": self})
         h = self._config["http"]["host"]
-        p = self._config["http"]["port"]
-        self._http_server = ThreadingHTTPServer((h, p), handler)
+        p = int(self._config["http"]["port"])
+        Path(self._config["http"]["root_dir"]).expanduser().mkdir(parents=True, exist_ok=True)
+        try:
+            self._http_server = ThreadingHTTPServer((h, p), handler)
+        except OSError as exc:
+            self.log.error("HTTP server can't use port %s: %s", p, exc)
+            raise RuntimeError("Port souborového serveru už používá jiný program") from exc
         self._http_server.daemon_threads = True
         t = threading.Thread(target=self._http_server.serve_forever,
                              daemon=True, name="dev-http")
@@ -235,7 +247,7 @@ class DevModule(BaseModule):
             elif (candidate.with_suffix(".py")).exists():
                 script_path = candidate.with_suffix(".py")
             else:
-                raise FileNotFoundError(f"Script not found: {path_or_name}")
+                raise RuntimeError("Tenhle skript už ve složce není")
 
         self.log.info("Running script: %s %s", script_path, args or [])
         merged_env = {**os.environ, **(env or {})}
@@ -250,7 +262,7 @@ class DevModule(BaseModule):
                 timeout=300,
             )
         except subprocess.TimeoutExpired:
-            raise RuntimeError("Script timed out after 300 s")
+            raise RuntimeError("Skript běžel déle než 5 minut, proto byl ukončen") from None
         elapsed_ms = round((time.time() - t0) * 1000)
 
         result = {
@@ -292,8 +304,11 @@ class DevModule(BaseModule):
     def start_process(self, name: str, cmd: str,
                       env: dict[str, str] | None = None) -> int:
         """Start a long-running process and track it."""
+        name, cmd = str(name or "").strip(), str(cmd or "").strip()
+        if not name or not cmd:
+            raise ValueError("Vyplň název i příkaz")
         if name in self._procs and self._is_running(self._procs[name]):
-            raise RuntimeError(f"Process '{name}' is already running")
+            raise RuntimeError("Proces s tímhle názvem už běží")
 
         merged_env = {**os.environ, **(env or {})}
         proc = subprocess.Popen(
@@ -324,7 +339,7 @@ class DevModule(BaseModule):
 
     def stop_process(self, name: str) -> None:
         if name not in self._procs:
-            raise KeyError(f"Process '{name}' not found")
+            raise RuntimeError("Takový proces tu není")
         info = self._procs[name]
         if self._is_running(info):
             # not only the shell, also the programs it has started
@@ -354,7 +369,7 @@ class DevModule(BaseModule):
 
     def get_process_output(self, name: str, lines: int = 50) -> list[str]:
         if name not in self._procs:
-            raise KeyError(f"Process '{name}' not found")
+            raise RuntimeError("Takový proces tu není")
         return self._procs[name]["output"][-lines:]
 
     def list_processes(self) -> list[dict]:

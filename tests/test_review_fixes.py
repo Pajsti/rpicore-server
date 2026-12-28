@@ -477,7 +477,7 @@ class FakeQueue:
 
     def next(self):
         if self.state == "stop":
-            raise RuntimeError("MPD: ACK [55@0] {next} Not playing")
+            raise M.MPDError("ACK [55@0] {next} Not playing")
         n = self.status().get("nextsong")
         self.pos, self.state = (int(n), "play") if n else (0, "stop")
 

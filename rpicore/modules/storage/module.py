@@ -11,6 +11,7 @@ Features:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -21,7 +22,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from rpicore.core.files import write_atomic
+from rpicore.core.files import system_dir, write_atomic
 from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge
 
 DEFAULTS: dict[str, Any] = {
@@ -60,15 +61,17 @@ class StorageModule(BaseModule):
                     if not device:
                         self.log.info("Disk %s for %s isn't connected", m["uuid"], m["path"])
                         continue
-                    self.mount(device, m["path"],
-                               fstype=m.get("fstype", "auto"),
-                               options=m.get("options", "defaults"))
+                    if not self._is_mounted(device, m["path"]):
+                        self._mount(device, m["path"],
+                                    fstype=m.get("fstype", "auto"),
+                                    options=m.get("options", "defaults"))
                 except Exception as exc:
                     self.log.warning("Auto-mount %s failed: %s", m["device"], exc)
 
         if self._config["smb"]["enabled"]:
             self._write_smb_conf()
-            self._restart_smb()
+            if self._restart_smb().returncode != 0:
+                self.log.error("Samba didn't start")
 
         self.log.info("Storage module started")
 
@@ -77,33 +80,76 @@ class StorageModule(BaseModule):
             self._run(["systemctl", "stop", "smbd"], check=False)
         self.log.info("Storage module stopped")
 
+    # ── settings ──────────────────────────────────────────────────────────────
+
+    def check_config(self, changed: dict) -> None:
+        if "smb.workgroup" in changed and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,14}", str(changed["smb.workgroup"])):
+            raise ValueError("Pracovní skupina: jen písmena, čísla, tečka a pomlčka (max 15)")
+        if "smb.server_string" in changed and re.search(r"[\x00-\x1f]", str(changed["smb.server_string"])):
+            raise ValueError("Popis serveru musí být na jednom řádku")
+
     # ── mount management ──────────────────────────────────────────────────────
 
     def mount(self, device: str, path: str,
               fstype: str = "auto", options: str = "defaults") -> None:
-        """Mount a block device. Handles ntfs/exfat/vfat edge cases."""
-        Path(path).mkdir(parents=True, exist_ok=True)
-
-        # Check if already mounted
-        mounts = self.list_mounts()
-        if any(m["device"] == device or m["path"] == path for m in mounts):
-            self.log.info("%s already mounted at %s", device, path)
+        """Mount a disk to a new or an empty folder; raises with a reason for the user."""
+        device, path = str(device or "").strip(), str(path or "").strip()
+        if not device or device.startswith("-"):
+            raise ValueError("Zadej zařízení, třeba /dev/sda1")
+        if not (path.startswith("/") or os.path.isabs(path)) or system_dir(path):
+            raise ValueError("Disk připoj do složky mimo systém, třeba /mnt/rpicore/usb")
+        path = path.rstrip("/")
+        if self._is_mounted(device, path):
             return
+        folder, known = Path(path), self._saved_mount(device)
+        # Files that are there would disappear under the disk. The place where the disk was before is fine:
+        # something could have been saved there while it wasn't connected.
+        if folder.exists() and not (known and known["path"] == path) and (not folder.is_dir() or any(folder.iterdir())):
+            raise ValueError("Tahle složka není prázdná, vyber novou nebo prázdnou")
+        self._mount(device, path, fstype, options)
 
-        # Build best mount command for filesystem type
-        cmd = self._best_mount_cmd(device, path, fstype, options)
-        result = self._run(cmd, check=False)
+    def _is_mounted(self, device: str, path: str) -> bool:
+        """Raises when the disk or the folder is taken by something else."""
+        mounts = self.list_mounts()
+        if any(m["device"] == device and m["path"] == path for m in mounts):
+            self.log.info("%s already mounted at %s", device, path)
+            return True
+        if other := next((m for m in mounts if m["device"] == device), None):
+            raise RuntimeError(f"Disk už je připojený jinde: {other['path']}")
+        if any(m["path"] == path for m in mounts):
+            raise RuntimeError("Do téhle složky už je připojený jiný disk")
+        return False
 
+    @staticmethod
+    def _mount_error(err: str) -> str:
+        """The reason for the user; the original goes to the log."""
+        low = err.lower()
+        if "permission" in low or "superuser" in low or "only root" in low:
+            return "RPIcore nemá právo připojovat disky, musí běžet jako root"
+        if "hibernat" in low or "unclean" in low:
+            return "Disk nebyl ve Windows bezpečně odebraný. Připoj ho k počítači a odeber ho tam."
+        if "unknown filesystem" in low or "command not found" in low:
+            for name, package in (("ntfs", "ntfs-3g"), ("exfat", "exfatprogs")):
+                if name in low:
+                    return f"Chybí podpora disku, nainstaluj ji: sudo apt install {package}"
+            return "RPi tenhle souborový systém neumí"
+        if any(s in low for s in ("does not exist", "no such file", "can't find", "no medium")):
+            return "Takový disk není připojený, zkus Hledat"
+        if "wrong fs type" in low or "superblock" in low:
+            return "Souborový systém nesedí, nebo je disk poškozený"
+        return f"Disk se nepodařilo připojit: {err}" if err else "Disk se nepodařilo připojit"
+
+    def _mount(self, device: str, path: str, fstype: str, options: str) -> None:
+        new = not os.path.isdir(path)
+        Path(path).mkdir(parents=True, exist_ok=True)
+        result = self._run(self._best_mount_cmd(device, path, fstype, options), check=False)
         if result.returncode != 0:
             err = result.stderr.strip()
-            # common error hints
-            if "ntfs" in err.lower() or "NTFS" in err:
-                raise RuntimeError(f"NTFS mount failed - install: sudo apt install ntfs-3g{err}")
-            if "exfat" in err.lower():
-                raise RuntimeError(f"exFAT mount failed - install: sudo apt install exfatprogs exfat-fuse{err}")
-            if "permission" in err.lower():
-                raise RuntimeError(f"Permission denied - run rpicore as root (sudo){err}")
-            raise RuntimeError(err or f"Mount failed (exit {result.returncode})")
+            self.log.error("Mounting %s to %s failed: %s", device, path, err or result.returncode)
+            if new:
+                with contextlib.suppress(OSError):
+                    os.rmdir(path)
+            raise RuntimeError(self._mount_error(err))
 
         self.log.info("Mounted %s → %s (%s)", device, path, fstype)
         self._bus.emit("storage.mounted", {"device": device, "path": path})
@@ -189,7 +235,9 @@ class StorageModule(BaseModule):
             if "busy" in err:
                 raise RuntimeError("Disk se právě používá, odpojit nejde. Zavři soubory, které jsou na něm otevřené "
                                    "(i z jiných zařízení v síti), a zkus to znovu.")
-            raise RuntimeError(err or f"umount: {result.returncode}")
+            if "not mounted" in err or "no mount point" in err:
+                raise RuntimeError("Tenhle disk už připojený není")
+            raise RuntimeError(f"Disk se nepodařilo odpojit: {err or result.returncode}")
         self.log.info("Unmounted %s", path_or_device)
         self._bus.emit("storage.unmounted", {"target": path_or_device})
 
@@ -307,7 +355,7 @@ class StorageModule(BaseModule):
     def set_auto_mount(self, device: str, enable: bool) -> None:
         m = self._saved_mount(device)
         if m is None:
-            raise KeyError(f"Device '{device}' not in config mounts")
+            raise RuntimeError("Tenhle disk RPIcore nezná, nejdřív ho připoj")
         m["auto"] = bool(enable)
         self._persist("mounts")
 
@@ -316,20 +364,33 @@ class StorageModule(BaseModule):
     def add_share(self, name: str, path: str,
                   public: bool = False, writable: bool = True,
                   valid_users: list[str] | None = None) -> None:
-        import re
-        if not re.match(r"^[A-Za-z0-9_.-]{1,32}$", name or ""):
+        name, path = str(name or "").strip(), str(path or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", name):
             raise ValueError("Název sdílení: jen písmena, čísla, _ . - (max 32)")
-        if not path or not path.startswith("/") or "\n" in path:
+        if name.lower() in ("global", "homes", "printers"):
+            raise ValueError("Tenhle název má v Sambě zvláštní význam, vyber jiný")
+        if any(s["name"].lower() == name.lower() for s in self._config["smb"]["shares"]):
+            raise ValueError("Sdílení s tímhle názvem už je")
+        if not (path.startswith("/") or os.path.isabs(path)) or re.search(r"[\x00-\x1f]", path):
             raise ValueError("Cesta musí být absolutní (např. /mnt/rpicore/media)")
-        Path(path).mkdir(parents=True, exist_ok=True)
+        if len(Path(os.path.realpath(path)).parts) < 2:
+            raise ValueError("Celý disk sdílet nejde, vyber složku")
+        folder = Path(path)
+        if not folder.exists():
+            try:
+                folder.mkdir(parents=True)
+            except OSError as exc:
+                raise ValueError("Složku nejde vytvořit, zkontroluj cestu") from exc
+            if writable:            # Samba works as the signed-in user, who couldn't write to root's new folder
+                folder.chmod(0o777)
+        elif not folder.is_dir():
+            raise ValueError("Tahle cesta není složka")
         share = {
             "name": name, "path": path,
             "public": public, "writable": writable,
             "valid_users": valid_users or [],
         }
-        shares = [s for s in self._config["smb"]["shares"] if s["name"] != name]
-        shares.append(share)
-        self._config["smb"]["shares"] = shares
+        self._config["smb"]["shares"] = [*self._config["smb"]["shares"], share]
         self._persist("smb")
         self.log.info("Share '%s' configured → %s", name, path)
         if self._config["smb"]["enabled"]:
@@ -352,15 +413,17 @@ class StorageModule(BaseModule):
     # ── Samba user management ─────────────────────────────────────────────────
 
     def add_smb_user(self, username: str, password: str) -> None:
-        import pwd, re
-        if not re.match(r"^[a-z_][a-z0-9_-]{0,31}$", username or ""):
-            raise ValueError("Neplatné uživatelské jméno")
-        if not password:
+        import pwd
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", username or ""):
+            raise ValueError("Jméno uživatele: malá písmena bez diakritiky, čísla, _ a -")
+        if not password or re.search(r"[\x00-\x1f]", password):
             raise ValueError("Zadej heslo")
+        self._need_samba()
         try:
             pwd.getpwnam(username)
         except KeyError:
-            self._run(["useradd", "-M", "-s", "/usr/sbin/nologin", username])
+            if self._run(["useradd", "-M", "-s", "/usr/sbin/nologin", username], check=False).returncode != 0:
+                raise RuntimeError("Účet se nepodařilo vytvořit, důvod je v logu") from None
             self.log.info("System user '%s' created", username)
 
         proc = subprocess.run(
@@ -369,15 +432,23 @@ class StorageModule(BaseModule):
             text=True, capture_output=True
         )
         if proc.returncode != 0:
-            raise RuntimeError(f"smbpasswd failed: {proc.stderr.strip()}")
+            self.log.error("smbpasswd failed: %s", proc.stderr.strip())
+            raise RuntimeError("Heslo se nepodařilo uložit, důvod je v logu")
         self.log.info("Samba user '%s' set", username)
+
+    @staticmethod
+    def _need_samba() -> None:
+        if not shutil.which("smbpasswd"):
+            raise RuntimeError("Samba není nainstalovaná: sudo apt install samba")
 
     def list_smb_users(self) -> list[dict]:
         """Uživatelé Samby (pdbedit) + jestli mají systémový účet a ve kterých sdíleních jsou."""
         import pwd
+        self._need_samba()
         proc = subprocess.run(["pdbedit", "-L"], capture_output=True, text=True, timeout=15)
         if proc.returncode != 0:
-            raise RuntimeError(proc.stderr.strip() or "pdbedit selhal")
+            self.log.error("pdbedit failed: %s", proc.stderr.strip())
+            raise RuntimeError("Uživatele Samby se nepodařilo načíst, důvod je v logu")
         out = []
         for line in proc.stdout.splitlines():
             name = line.split(":", 1)[0].strip()
@@ -395,18 +466,20 @@ class StorageModule(BaseModule):
     def remove_smb_user(self, username: str, delete_system: bool = False) -> dict:
         """Smaže uživatele Samby a odebere ho ze sdílení. Systémový účet smaže jen na přání a jen
         když je to účet bez přihlášení (nologin) – tedy ten, který vytvořil add_smb_user."""
-        import pwd, re
+        import pwd
         if not re.match(r"^[A-Za-z_][A-Za-z0-9_.-]{0,31}$", username or ""):
             raise ValueError("Neplatné uživatelské jméno")
         if username not in [u["name"] for u in self.list_smb_users()]:
             raise ValueError(f"Uživatel '{username}' v Sambě není")
         self._run(["smbpasswd", "-x", username])
         self.log.info("Samba user '%s' removed", username)
-        changed = False
+        changed, closed = False, []
         for sh in self._config["smb"]["shares"]:
             if username in (sh.get("valid_users") or []):
-                sh["valid_users"] = [u for u in sh["valid_users"] if u != username]
-                changed = True
+                if rest := [u for u in sh["valid_users"] if u != username]:
+                    sh["valid_users"], changed = rest, True
+                else:                   # an empty list would let in every user of Samba, so the name stays
+                    closed.append(sh["name"])
         if changed:
             self._persist("smb")
             if self._config["smb"]["enabled"]:
@@ -422,7 +495,8 @@ class StorageModule(BaseModule):
                 self._run(["userdel", username], check=False)
                 system_removed = True
                 self.log.info("System user '%s' removed", username)
-        return {"removed": username, "system_removed": system_removed, "shares_updated": changed}
+        return {"removed": username, "system_removed": system_removed, "shares_updated": changed,
+                "shares_closed": closed}            # nobody can open these now
 
     # ── smb.conf generation ───────────────────────────────────────────────────
 
@@ -478,14 +552,19 @@ class StorageModule(BaseModule):
     def apply_smb(self) -> str:
         """Write smb.conf from current config and (re)start or stop smbd."""
         if self._config["smb"]["enabled"]:
+            self._need_samba()
             self._write_smb_conf()
-            self._restart_smb()
+            if self._restart_smb().returncode != 0:
+                raise RuntimeError("Samba se nespustila, důvod je v logu")
             return "Samba zapnuta"
         self._run(["systemctl", "stop", "smbd"], check=False)
         return "Samba vypnuta"
 
-    def _restart_smb(self) -> None:
-        self._run(["systemctl", "restart", "smbd"], check=False)
+    def _restart_smb(self) -> subprocess.CompletedProcess:
+        r = self._run(["systemctl", "restart", "smbd"], check=False)
+        if r.returncode != 0:
+            self.log.error("systemctl restart smbd: %s", r.stderr.strip())
+        return r
 
     def _reload_smb(self) -> None:
         self._run(["systemctl", "reload", "smbd"], check=False)

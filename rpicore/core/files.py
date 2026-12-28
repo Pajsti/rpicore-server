@@ -24,3 +24,12 @@ def write_atomic(path: Path, text: str, mode: int | None = None, sync: bool = Tr
         if sync:
             os.fsync(f.fileno())
     os.replace(tmp, path)
+
+
+SYSTEM_DIRS = frozenset("bin boot dev etc lib lib64 proc root run sbin sys usr var".split())
+
+
+def system_dir(path: str | Path) -> bool:
+    """/ or a folder the system lives in: nothing may be mounted over it."""
+    parts = Path(os.path.realpath(path)).parts
+    return len(parts) < 2 or parts[1] in SYSTEM_DIRS
