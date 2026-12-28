@@ -97,7 +97,7 @@ rpicore/
 
 ### Config priority (highest wins)
 ```
-ENV vars  RPICORE_MODULE_KEY=value
+ENV vars  RPICORE_<MODULE>_<KEY>=value   ← e.g. RPICORE_MEDIA_MPD_PORT=6600
   > ~/.config/rpicore/config.yaml        ← your settings
   > config/profiles/<lite|smooth>.yaml   ← hardware profile
   > config/modules/<name>.yaml

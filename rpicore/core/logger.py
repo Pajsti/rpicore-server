@@ -2,6 +2,7 @@
 Logging setup — coloured CLI output + rotating file log.
 """
 
+import copy
 import logging
 import logging.handlers
 from pathlib import Path
@@ -22,6 +23,7 @@ _COLOURS = {
 
 class _ColouredFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
+        record = copy.copy(record)      # the log file gets the same record and must stay without colours
         colour = _COLOURS.get(record.levelno, _RESET)
         record.levelname = f"{colour}{record.levelname:<8}{_RESET}"
         return super().format(record)

@@ -233,8 +233,9 @@ class FilesTest(TempDir):
 class StopButtonTest(unittest.TestCase):
     def test_systemd_starts_it_again(self):
         """Restart=on-failure only reacts to an exit code other than 0."""
-        unit = (Path(__file__).resolve().parents[1] / "scripts" / "rpicore.service").read_text()
-        self.assertIn("Restart=on-failure", unit)
+        installer = (Path(__file__).resolve().parents[1] / "install.sh").read_text(encoding="utf-8")
+        unit = installer.split('cat > "$SERVICE" << UNIT\n')[1].split("\nUNIT\n")[0]
+        self.assertIn("\nRestart=on-failure\n", unit)
         ui, stopped = W.WebuiModule({}, EventBus()), []
         ui._manager = SimpleNamespace(stop_all=lambda: stopped.append(True))
         with mock.patch.object(W.os, "_exit") as leave, mock.patch.object(W.time, "sleep"):

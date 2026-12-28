@@ -3,12 +3,13 @@ Network Module v0.4.0
 =====================
 - Pi-hole DNS ad-blocking (replaces dnsmasq homebrew)
 - WireGuard VPN server
-- WiFi hotspot (hostapd + dnsmasq DHCP, Pi-hole as DNS)
+- WiFi hotspot (own hostapd + dnsmasq for DHCP, Pi-hole as DNS)
 """
 from __future__ import annotations
-import ipaddress, shutil, subprocess, threading
+import ipaddress, re, shutil, subprocess, threading, time
 from pathlib import Path
 from typing import Any
+from rpicore.core.files import write_atomic
 from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge
 
 DEFAULTS: dict[str, Any] = {
@@ -53,6 +54,10 @@ class NetworkModule(BaseModule):
     def __init__(self, config: dict, event_bus) -> None:
         super().__init__(deep_merge(DEFAULTS, config), event_bus)
         self._ph_sid: str = ""      # Pi-hole v6 API session
+        # What this module has started; a VPN or hotspot of somebody else is left alone
+        self._vpn_up = ""           # name of the interface
+        self._hotspot: list[subprocess.Popen] = []
+        self._hotspot_undo: list[list[str]] = []
 
     # ── lifecycle ──────────────────────────────────────────────────────────────
 
@@ -92,10 +97,13 @@ class NetworkModule(BaseModule):
         else:
             self.log.info("Pi-hole FTL already running")
 
-        # Set upstream DNS from our config
+        # The upstream DNS can be set in Pi-hole itself too, so ours is written only after it was changed here
         cfg = self._config["pihole"]
-        if cfg.get("upstream_dns"):
-            self._pihole_set_upstream(cfg["upstream_dns"])
+        dns = cfg.get("upstream_dns")
+        if dns and dns != cfg.get("upstream_applied", DEFAULTS["pihole"]["upstream_dns"]):
+            self._pihole_set_upstream(dns)
+            cfg["upstream_applied"] = list(dns)
+            self._persist("pihole")
 
     def pihole_set_upstream(self, servers: list[str]) -> str:
         """Set upstream DNS servers (Pi-hole v5 and v6)."""
@@ -103,10 +111,12 @@ class NetworkModule(BaseModule):
         for s in servers:
             ipaddress.ip_address(s.split("#")[0])   # raises ValueError on garbage
         self._config["pihole"]["upstream_dns"] = servers
-        self._persist("pihole")
         if not self._pihole_installed():
+            self._persist("pihole")
             return "Uloženo (Pi-hole není nainstalovaný)"
         self._pihole_set_upstream(servers)
+        self._config["pihole"]["upstream_applied"] = list(servers)
+        self._persist("pihole")
         return "Upstream DNS nastaveny"
 
     def _pihole_v6(self) -> bool:
@@ -231,18 +241,23 @@ class NetworkModule(BaseModule):
         """Add or remove from Pi-hole whitelist."""
         if not self._pihole_installed():
             return "Pi-hole not installed"
-        flag = "-w" if action == "add" else "-w --delmode"
-        r = subprocess.run(["pihole", "-w", domain], capture_output=True, text=True)
-        return r.stdout.strip()
+        return self._pihole_list("allow", "-w", domain, action)
 
     def pihole_blacklist(self, domain: str, action: str = "add") -> str:
         """Add or remove from Pi-hole blacklist."""
         if not self._pihole_installed():
             return "Pi-hole not installed"
-        if action == "add":
-            r = subprocess.run(["pihole", "-b", domain], capture_output=True, text=True)
-        else:
-            r = subprocess.run(["pihole", "-b", "--delmode", domain], capture_output=True, text=True)
+        return self._pihole_list("deny", "-b", domain, action)
+
+    def _pihole_list(self, v6: str, v5: str, domain: str, action: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,252}", domain or ""):
+            raise ValueError(f"Neplatná doména: {domain}")
+        if action not in ("add", "remove"):
+            raise ValueError("Akce musí být add nebo remove")
+        args = ["pihole", v6 if self._pihole_v6() else v5, *(["-d"] if action == "remove" else []), domain]
+        r = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout).strip() or f"pihole: {r.returncode}")
         return r.stdout.strip()
 
     def pihole_list_blocked(self) -> list[str]:
@@ -257,100 +272,141 @@ class NetworkModule(BaseModule):
 
     # ── hotspot with Pi-hole DNS ──────────────────────────────────────────────
 
-    def _start_hotspot(self) -> None:
-        if not shutil.which("hostapd"):
-            self.log.error("hostapd not found — install: sudo apt install hostapd")
-            return
-        cfg = self._config["hotspot"]
+    _RUN = Path("/run/rpicore")
+    _HOSTAPD_CONF = Path("/etc/hostapd/rpicore.conf")
+    _OLD_DNSMASQ_CONF = Path("/etc/dnsmasq.d/rpicore-hotspot.conf")      # versions before 12/2026
 
-        # Decide DNS for hotspot clients:
-        # If Pi-hole is running, point to Pi-hole (127.0.0.1 on the hotspot IP)
-        # Otherwise fall back to 8.8.8.8
-        pihole_running = False
-        if self._pihole_installed():
-            r = subprocess.run(["systemctl", "is-active", "pihole-FTL"],
-                               capture_output=True, text=True)
-            pihole_running = (r.stdout.strip() == "active")
+    @staticmethod
+    def _uplinks() -> list[str]:
+        """Interfaces through which the Pi is connected to the rest of the network."""
+        out = subprocess.run(["ip", "-4", "route", "show", "default"], capture_output=True, text=True).stdout
+        return re.findall(r"\bdev (\S+)", out)
 
-        dns_server = cfg.get("dns") or (cfg["ip"] if pihole_running else "8.8.8.8")
-
-        # Write hostapd config
-        hostapd_conf = (
+    @staticmethod
+    def _hotspot_files(cfg: dict, dns: str, run: Path) -> tuple[str, str]:
+        """Configuration of hostapd and dnsmasq; raises when it couldn't work."""
+        ssid, pw = str(cfg.get("ssid") or ""), str(cfg.get("password") or "")
+        if not 1 <= len(ssid.encode()) <= 32 or re.search(r"[\x00-\x1f]", ssid):
+            raise ValueError("Název Wi-Fi hotspotu musí mít 1–32 znaků")
+        if not re.fullmatch(r"[\x20-\x7e]{8,63}", pw):
+            raise ValueError("Heslo hotspotu musí mít 8–63 znaků bez diakritiky")
+        net = ipaddress.ip_interface(f"{cfg['ip']}/24").network
+        first, last, lease = (str(cfg.get("dhcp_range") or "").split(",") + ["", "", ""])[:3]
+        try:
+            own = ipaddress.ip_address(first) in net and ipaddress.ip_address(last) in net
+        except ValueError:
+            own = False
+        if not own:                      # the address of the hotspot was changed, the range has to follow
+            first, last = str(net[10]), str(net[100])
+        hostapd = (
             f"interface={cfg['interface']}\n"
             "driver=nl80211\n"
-            f"ssid={cfg['ssid']}\n"
+            f"ssid={ssid}\n"
             "hw_mode=g\n"
-            f"channel={cfg['channel']}\n"
-            "wmm_enabled=0\n"
-            "macaddr_acl=0\n"
+            f"channel={int(cfg['channel'])}\n"
+            "wmm_enabled=1\n"
             "auth_algs=1\n"
-            "ignore_broadcast_ssid=0\n"
             "wpa=2\n"
-            f"wpa_passphrase={cfg['password']}\n"
+            f"wpa_passphrase={pw}\n"
             "wpa_key_mgmt=WPA-PSK\n"
             "rsn_pairwise=CCMP\n"
         )
-        # Write dnsmasq config for hotspot DHCP
-        # Important: scope to hotspot interface only so we don't conflict with Pi-hole
-        dnsmasq_conf = (
+        # port=0: only DHCP, so it doesn't get in the way of Pi-hole or another DNS server
+        dnsmasq = (
+            "port=0\n"
             f"interface={cfg['interface']}\n"
-            f"bind-interfaces\n"
-            f"dhcp-range={cfg['dhcp_range']}\n"
-            f"dhcp-option=6,{dns_server}\n"   # option 6 = DNS server
-            f"server=8.8.8.8\n"
-            "no-resolv\n"
-            "domain-needed\n"
+            "except-interface=lo\n"
+            "bind-interfaces\n"
+            "dhcp-authoritative\n"
+            f"dhcp-range={first},{last},{lease or '12h'}\n"
+            f"dhcp-option=6,{dns}\n"                    # DNS server
+            f"dhcp-leasefile={(run / 'hotspot.leases').as_posix()}\n"
         )
+        return hostapd, dnsmasq
+
+    def _start_hotspot(self) -> None:
+        cfg = self._config["hotspot"]
+        iface = cfg["interface"]
+        for tool in ("hostapd", "dnsmasq"):
+            if not shutil.which(tool):
+                self.log.error("%s not found — install: sudo apt install %s", tool, tool)
+                return
+        uplinks = self._uplinks()
+        if uplinks and set(uplinks) == {iface}:
+            self.log.error("Hotspot not started: %s is the only connection of this Pi to the network and the hotspot "
+                           "would cut it off. Connect a cable or choose another interface.", iface)
+            return
+        # Clients use Pi-hole when it runs (it answers on the address of the hotspot too)
+        pihole = self._pihole_installed() and self._run(["systemctl", "is-active", "pihole-FTL"], check=False).stdout.strip() == "active"
+        dns = cfg.get("dns") or (cfg["ip"] if pihole else "8.8.8.8")
+        dhcp_conf = self._RUN / "hotspot-dnsmasq.conf"
         try:
-            Path("/etc/hostapd/rpicore.conf").parent.mkdir(parents=True, exist_ok=True)
-            Path("/etc/hostapd/rpicore.conf").write_text(hostapd_conf)
-            Path("/etc/dnsmasq.d/rpicore-hotspot.conf").parent.mkdir(parents=True, exist_ok=True)
-            Path("/etc/dnsmasq.d/rpicore-hotspot.conf").write_text(dnsmasq_conf)
-            # Set static IP on hotspot interface
-            subprocess.run(["ip", "addr", "flush", "dev", cfg["interface"]],
-                           capture_output=True, check=False)
-            subprocess.run(["ip", "addr", "add", f"{cfg['ip']}/24", "dev", cfg["interface"]],
-                           capture_output=True, check=False)
-            subprocess.run(["ip", "link", "set", cfg["interface"], "up"],
-                           capture_output=True, check=False)
-            # Enable IP forwarding
-            subprocess.run(["sysctl", "-w", "net.ipv4.ip_forward=1"], capture_output=True)
-            # NAT for internet sharing (-C first so restarts don't stack duplicate rules)
-            rule = ["POSTROUTING", "-o", "eth0", "-j", "MASQUERADE"]
-            chk = subprocess.run(["iptables", "-t", "nat", "-C", *rule],
-                                 capture_output=True, check=False)
-            if chk.returncode != 0:
-                subprocess.run(["iptables", "-t", "nat", "-A", *rule],
-                               capture_output=True, check=False)
-            self._run(["systemctl", "restart", "hostapd"])
-            if pihole_running:
-                # Pi-hole's FTL *is* a dnsmasq and owns port 53 — a second
-                # dnsmasq would block it. Let FTL load our DHCP snippet instead.
-                self._run(["pihole-FTL", "--config", "misc.etc_dnsmasq_d", "true"], check=False)
-                self._run(["systemctl", "restart", "pihole-FTL"], check=False)
-            else:
-                self._run(["systemctl", "restart", "dnsmasq"])
-            dns_note = f"(Pi-hole DNS at {dns_server})" if pihole_running else f"(DNS: {dns_server})"
-            self.log.info("Hotspot started: SSID=%s %s", cfg["ssid"], dns_note)
-        except PermissionError:
-            self.log.warning("No root — cannot start hotspot")
-        except subprocess.CalledProcessError as e:
+            hostapd, dnsmasq = self._hotspot_files(cfg, dns, self._RUN)
+            self._remove_old_dnsmasq_conf()
+            write_atomic(self._HOSTAPD_CONF, hostapd, mode=0o600)          # has the password
+            write_atomic(dhcp_conf, dnsmasq)
+            # NetworkManager would keep trying to connect the interface somewhere
+            if shutil.which("nmcli"):
+                self._hotspot_do(["nmcli", "device", "set", iface, "managed", "no"], ["nmcli", "device", "set", iface, "managed", "yes"])
+            self._run(["ip", "addr", "flush", "dev", iface], check=False)
+            self._hotspot_do(["ip", "addr", "add", f"{cfg['ip']}/24", "dev", iface], ["ip", "addr", "flush", "dev", iface])
+            self._run(["ip", "link", "set", iface, "up"], check=False)
+            self._run(["sysctl", "-w", "net.ipv4.ip_forward=1"], check=False)
+            rule = ["POSTROUTING", "-o", next((u for u in uplinks if u != iface), "eth0"), "-j", "MASQUERADE"]
+            if self._run(["iptables", "-t", "nat", "-C", *rule], check=False).returncode != 0:
+                self._hotspot_do(["iptables", "-t", "nat", "-A", *rule], ["iptables", "-t", "nat", "-D", *rule])
+            for args in (["hostapd", str(self._HOSTAPD_CONF)], ["dnsmasq", "--keep-in-foreground", f"--conf-file={dhcp_conf}"]):
+                self._hotspot_run(args)
+            self.log.info("Hotspot started: SSID=%s (DNS: %s)", cfg["ssid"], dns)
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as e:
             self.log.error("Hotspot start failed: %s", e)
+            self._stop_hotspot()
+
+    def _hotspot_do(self, args: list[str], undo: list[str]) -> None:
+        self._run(args)
+        self._hotspot_undo.insert(0, undo)
+
+    def _hotspot_run(self, args: list[str]) -> None:
+        """Run as our own program: the system services use other files and may belong to somebody else."""
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self._hotspot.append(proc)
+        lines: list[str] = []
+
+        def read():
+            for line in proc.stdout:
+                lines.append(line.strip()); del lines[:-5]
+                self.log.debug("[%s] %s", args[0], line.strip())
+            if proc in self._hotspot:
+                self.log.error("%s has ended: %s", args[0], " | ".join(lines))
+        t = threading.Thread(target=read, daemon=True, name=f"hotspot-{args[0]}")
+        t.start()
+        try:
+            proc.wait(timeout=2)            # a mistake in the settings or a missing interface shows at once
+        except subprocess.TimeoutExpired:
+            return
+        self._hotspot.remove(proc)
+        t.join(1)
+        raise RuntimeError(f"{args[0]}: {' | '.join(lines) or proc.returncode}")
 
     def _stop_hotspot(self) -> None:
-        self._run(["systemctl", "stop", "hostapd"], check=False)
-        # remove hotspot dnsmasq conf
-        try:
-            conf = Path("/etc/dnsmasq.d/rpicore-hotspot.conf")
-            had_conf = conf.exists()
-            conf.unlink(missing_ok=True)
-            if self._pihole_installed():
-                if had_conf:
-                    self._run(["systemctl", "restart", "pihole-FTL"], check=False)
-            else:
-                self._run(["systemctl", "stop", "dnsmasq"], check=False)
-        except Exception:
-            pass
+        """Only what _start_hotspot() did: there may be another hotspot or DHCP server on the Pi."""
+        procs, self._hotspot = self._hotspot, []
+        for proc in procs:
+            proc.terminate()
+        for proc in procs:
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        undo, self._hotspot_undo = self._hotspot_undo, []
+        for args in undo:
+            self._run(args, check=False)
+
+    def _remove_old_dnsmasq_conf(self) -> None:
+        if self._OLD_DNSMASQ_CONF.exists():
+            self._OLD_DNSMASQ_CONF.unlink()
+            for service in ("pihole-FTL", "dnsmasq"):
+                self._run(["systemctl", "try-restart", service], check=False)
 
     # ── WireGuard VPN ─────────────────────────────────────────────────────────
 
@@ -371,7 +427,11 @@ class NetworkModule(BaseModule):
                 key_path.chmod(0o600)
                 self.log.info("Generated WireGuard server keys")
             self._write_wg_conf()
-            self._run(["wg-quick", "up", iface])
+            if self._wg_is_up():            # RPIcore ended without stopping it
+                self._wg_sync()
+            else:
+                self._run(["wg-quick", "up", iface])
+            self._vpn_up = iface
             self.log.info("WireGuard up on %s:%s", iface, cfg["port"])
         except PermissionError:
             self.log.warning("No root — cannot start WireGuard")
@@ -406,9 +466,19 @@ class NetworkModule(BaseModule):
         except PermissionError:
             self.log.warning("No permission to write WireGuard config")
 
+    def _wg_is_up(self) -> bool:
+        return self._run(["wg", "show", self._config["vpn"]["interface"]], check=False).returncode == 0
+
+    def _wg_sync(self) -> None:
+        """Make the running server use the new list of clients right away."""
+        iface = self._config["vpn"]["interface"]
+        if shutil.which("wg") and shutil.which("wg-quick") and self._wg_is_up():
+            self._run(["bash", "-c", 'wg syncconf "$0" <(wg-quick strip "$0")', iface], check=False)
+
     def _stop_vpn(self) -> None:
-        cfg = self._config["vpn"]
-        subprocess.run(["wg-quick", "down", cfg["interface"]], capture_output=True, check=False)
+        if self._vpn_up:                    # not a WireGuard that somebody else runs here
+            self._run(["wg-quick", "down", self._vpn_up], check=False)
+            self._vpn_up = ""
 
     def generate_vpn_peer(self, name: str) -> dict:
         cfg = self._config["vpn"]
@@ -430,13 +500,8 @@ class NetworkModule(BaseModule):
         peer = {"name": name, "public_key": pub, "ip": peer_ip}
         cfg.setdefault("peers", []).append(peer)
         self._persist("vpn")
-        # make the running server accept the new peer right away
         self._write_wg_conf()
-        if shutil.which("wg") and shutil.which("wg-quick"):
-            iface = cfg["interface"]
-            if subprocess.run(["wg", "show", iface], capture_output=True).returncode == 0:
-                subprocess.run(["bash", "-c", f"wg syncconf {iface} <(wg-quick strip {iface})"],
-                               capture_output=True, check=False)
+        self._wg_sync()
         endpoint = cfg.get("endpoint") or "<VEREJNA_IP_NEBO_DDNS>"
         client_conf = (
             "[Interface]\n"
@@ -461,6 +526,7 @@ class NetworkModule(BaseModule):
         cfg["peers"] = [p for p in cfg.get("peers", []) if p.get("name") != name]
         self._persist("vpn")
         self._write_wg_conf()
+        self._wg_sync()
 
     def get_vpn_status(self) -> dict:
         r = subprocess.run(["wg", "show"], capture_output=True, text=True)

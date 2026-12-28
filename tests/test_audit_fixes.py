@@ -115,7 +115,7 @@ class CameraServerTest(unittest.TestCase):
             def get_request(self):
                 s, a = super().get_request()
                 return s, (self.peer, a[1])
-        self.srv = Srv(("127.0.0.1", 0), type("H", (C._Handler,), {"cam": self.cam, "timeout": 1.5}))
+        self.srv = Srv(("127.0.0.1", 0), type("H", (C._Handler,), {"cam": self.cam, "timeout": 3}))
         self.port = serve(self, self.srv)
 
     def ask(self, path="/snapshot?token=tok"):
@@ -138,14 +138,16 @@ class CameraServerTest(unittest.TestCase):
         self.srv.peer = "127.0.0.1"
         self.assertEqual(self.ask(), 200)                    # … the dashboard and the app still get the picture
         self.srv.peer = "192.168.7.50"
-        time.sleep(1.8)
-        self.assertEqual(self.ask(), 200)                    # silent ones were dropped
+        end = time.monotonic() + 10
+        while self.ask() != 200 and time.monotonic() < end:  # silent ones are dropped
+            time.sleep(.2)
+        self.assertEqual(self.ask(), 200)
         self.assertEqual(self.ask("/snapshot?token=x"), 401)
 
     def test_stream_outlives_the_request_timeout(self):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5); self.addCleanup(c.close)
         c.request("GET", "/stream?token=tok")
-        r, end = c.getresponse(), time.monotonic() + 2.5
+        r, end = c.getresponse(), time.monotonic() + 4
         while time.monotonic() < end:
             self.assertEqual(len(r.read(4000)), 4000)
 

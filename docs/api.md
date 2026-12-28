@@ -31,7 +31,7 @@ permission answers `403` with `"perm"` naming it.
 
 | Path | Description |
 |---|---|
-| `GET /api/status` | host info, system stats, module states, media now-playing, feeder and camera summary – what the overview polls |
+| `GET /api/status` | host info, system stats, module states, media now-playing, feeder and camera summary – what the overview polls. Times in the API are the server's local time; `host.tz` and `host.utc_offset` (seconds) say which zone that is |
 | `GET /api/events/stream` | Server-Sent Events: feeding, motion, module and media events. Resume with `Last-Event-ID` or `?since=` (numbers keep growing over restarts); filter with `?types=a,b` |
 | `GET /api/logs`, `GET /api/logs/stream` | recent log lines, live log stream (`console`) |
 

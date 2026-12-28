@@ -102,7 +102,7 @@ class ModuleManager:
                 return v
 
             for k, v in cfg.items():
-                if str(k).startswith("_"):
+                if str(k).startswith("_") or k == "auto_start":     # auto_start belongs to enable()/disable()
                     continue
                 v = _clean(v)
                 try:
@@ -116,8 +116,9 @@ class ModuleManager:
             log.warning("Failed to persist config for '%s': %s", name, exc)
 
     def _on_get_loaded_modules(self, data: dict) -> None:
+        """For the throttle advisor: only running modules use the CPU and can be stopped."""
         self._bus.emit("_core.loaded_modules_response", {
-            "modules": list(self._loaded.keys())
+            "modules": [n for n, m in list(self._loaded.items()) if m.status == ModuleStatus.RUNNING]
         })
 
     # ── discovery ──────────────────────────────────────────────────────────────
@@ -159,6 +160,8 @@ class ModuleManager:
         inst = self._require(name)
         if inst.status == ModuleStatus.RUNNING:
             inst.stop()
+        elif inst.status == ModuleStatus.ERROR:
+            self._clean_up(inst)
         inst.unload()
         del self._loaded[name]
         self._bus.emit("module.unloaded", {"module": name})
@@ -172,8 +175,11 @@ class ModuleManager:
             if inst.status == ModuleStatus.RUNNING:
                 log.warning("Module '%s' is already running", name)
                 return
+            failed = inst.status == ModuleStatus.ERROR
             inst._set_status(ModuleStatus.RUNNING)  # set before start() to block re-entry
         try:
+            if failed:
+                self._clean_up(inst)
             inst.start()
             log.info("Started module '%s'", name)
         except Exception as exc:
@@ -183,7 +189,7 @@ class ModuleManager:
 
     def stop(self, name: str) -> None:
         inst = self._require(name)
-        if inst.status != ModuleStatus.RUNNING:
+        if inst.status not in (ModuleStatus.RUNNING, ModuleStatus.ERROR):
             return
         try:
             inst.stop()
@@ -194,23 +200,38 @@ class ModuleManager:
             log.error("Module '%s' failed to stop: %s", name, exc, exc_info=True)
             raise
 
+    @staticmethod
+    def _clean_up(inst: BaseModule) -> None:
+        """A module that failed half way through start() may still have threads and programs running.
+        A failure here must not stand in the way of a new start."""
+        try:
+            inst.stop()
+        except Exception as exc:
+            log.warning("Module '%s' in error state could not be stopped: %s", inst.INFO.name, exc)
+
     def restart(self, name: str) -> None:
-        self.stop(name)
+        if self._require(name).status == ModuleStatus.RUNNING:
+            self.stop(name)
         self.start(name)
 
     def enable(self, name: str) -> None:
         """Load + start and mark as auto-start in config."""
         self.load(name)
         self.start(name)
-        self._config.set("modules", name, "auto_start", True)
-        self._config.save_user()
+        self.set_autostart(name, True)
 
     def disable(self, name: str) -> None:
         """Stop + unload and remove auto-start."""
         if name in self._loaded:
-            self.stop(name)
+            if self._loaded[name].status == ModuleStatus.RUNNING:
+                self.stop(name)
             self.unload(name)
-        self._config.set("modules", name, "auto_start", False)
+        self.set_autostart(name, False)
+
+    def set_autostart(self, name: str, on: bool) -> None:
+        self._config.set("modules", name, "auto_start", on)
+        if name in self._loaded:                    # it has its own copy of the settings
+            self._loaded[name]._config["auto_start"] = on
         self._config.save_user()
 
     # ── config ─────────────────────────────────────────────────────────────────
@@ -233,13 +254,13 @@ class ModuleManager:
 
     # ── boot autostart ─────────────────────────────────────────────────────────
 
-    def autostart(self) -> None:
+    def autostart(self, skip: tuple[str, ...] = ()) -> None:
         """Load and start all modules marked auto_start=true."""
         # notify webui and other modules that manager is ready
         self._bus.emit("_core.manager_ready", {"manager": self})
         for mod_name in self.available_modules():
             cfg = self._config.get_module_config(mod_name)
-            if cfg.get("auto_start", False):
+            if cfg.get("auto_start", False) and mod_name not in skip:
                 try:
                     self.load(mod_name)
                     self.start(mod_name)

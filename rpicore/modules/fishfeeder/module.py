@@ -188,6 +188,7 @@ class FishfeederModule(BaseModule):
     def start(self) -> None:
         if self._relay is None:
             self._open_relay()
+        self._begin_cycle()
         self._stop_event.clear()
         self._sched_thread = threading.Thread(target=self._scheduler_loop,
                                               daemon=True, name="fishfeeder-sched")
@@ -392,11 +393,20 @@ class FishfeederModule(BaseModule):
     def _cycle_days(self) -> list[list[str]]:
         return [self._norm(d) for d in (self._config.get("cycle_days") or [])]
 
-    def _cycle_start(self) -> date:
+    def _has_cycle_start(self) -> bool:
         try:
-            return date.fromisoformat(str(self._config.get("cycle_start") or ""))
+            return bool(date.fromisoformat(str(self._config.get("cycle_start") or "")))
         except ValueError:
-            return date.today()
+            return False
+
+    def _cycle_start(self) -> date:
+        return date.fromisoformat(str(self._config["cycle_start"])) if self._has_cycle_start() else date.today()
+
+    def _begin_cycle(self) -> None:
+        """A cycle saved while the module was stopped may not say when it began, and every day would be day 1."""
+        if self._config.get("schedule_mode") == "cycle" and not self._has_cycle_start():
+            self._config["cycle_start"] = date.today().isoformat()
+            self._persist("cycle_start")
 
     def cycle_index(self, d: date | None = None) -> int | None:
         """0-based position of day *d* in the feeding cycle (None in daily mode)."""
@@ -447,19 +457,19 @@ class FishfeederModule(BaseModule):
                      restart_cycle: bool = False) -> dict:
         """Save the plan. mode "daily" uses feed_times every day, mode "cycle"
         repeats cycle_days (one list of times per day, [] = no feeding)."""
-        self._config["feed_times"] = self._strict_norm(feed_times)
-        self._config["schedule_enabled"] = bool(enabled)
+        new: dict[str, Any] = {"feed_times": self._strict_norm(feed_times), "schedule_enabled": bool(enabled)}
         if mode is not None:
             if mode not in ("daily", "cycle"):
                 raise ValueError("Režim musí být daily nebo cycle")
-            self._config["schedule_mode"] = mode
+            new["schedule_mode"] = mode
         if cycle_days is not None:
             days = [self._strict_norm(d) for d in cycle_days]
             if not 1 <= len(days) <= 31:
                 raise ValueError("Cyklus musí mít 1 až 31 dní")
-            self._config["cycle_days"] = days
-        if restart_cycle or not self._config.get("cycle_start"):
-            self._config["cycle_start"] = date.today().isoformat()   # today = day 1
+            new["cycle_days"] = days
+        if restart_cycle or not self._has_cycle_start():
+            new["cycle_start"] = date.today().isoformat()            # today = day 1
+        self._config.update(new)                                     # all of it is right, or nothing changes
         self._plan_changed()
         self._persist("feed_times", "schedule_enabled", "schedule_mode",
                       "cycle_days", "cycle_start")
@@ -471,16 +481,17 @@ class FishfeederModule(BaseModule):
                 "gap_ms": gap_ms, "pause_ms": pause_ms}
         for k, v in vals.items():
             lo, hi = _LIMITS[k]
-            v = int(v)
-            if not lo <= v <= hi:
+            vals[k] = int(v)
+            if not lo <= vals[k] <= hi:
                 raise ValueError(f"{k} musí být v rozsahu {lo}–{hi}")
-            self._config[k] = v
+        self._config.update(vals)
         self._persist(*vals)
         self._event("sys", "Parametry krmení uloženy")
         return self.get_state()
 
     def _on_config_change(self, changed: dict) -> None:
         if _PLAN_KEYS & set(changed):
+            self._begin_cycle()
             self._plan_changed()
         if {"relay_pin", "relay_active_high"} & set(changed) and not self._feeding:
             if self._relay:

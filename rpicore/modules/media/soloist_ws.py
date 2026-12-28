@@ -55,7 +55,7 @@ def connect(host: str, port: int, timeout: float = 5.0) -> socket.socket:
                   "Sec-WebSocket-Version: 13\r\n\r\n").encode())
     resp = b""
     while b"\r\n\r\n" not in resp:
-        chunk = sock.recv(1024)
+        chunk = sock.recv(1)            # nothing past the header: the first message may follow at once
         if not chunk:
             raise ConnectionError("no WebSocket handshake")
         resp += chunk

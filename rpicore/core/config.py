@@ -31,6 +31,7 @@ _BASE = Path(__file__).resolve().parents[2]
 _DEFAULT_CFG = _BASE / "config" / "default.yaml"
 _MODULES_DIR  = _BASE / "config" / "modules"
 _PROFILES_DIR = _BASE / "config" / "profiles"
+_CODE_DIR     = _BASE / "rpicore" / "modules"
 PROFILES      = ("lite", "smooth")
 DEFAULT_PROFILE = "lite"
 _USER_CFG     = Path.home() / ".config" / "rpicore" / "config.yaml"
@@ -99,23 +100,43 @@ def _diff(cur: dict, base: dict) -> dict:
 _MISSING = object()
 
 
-def _apply_env(cfg: dict, prefix: str = "RPICORE") -> dict:
+def _env_values(cfg: dict, prefix: str = "RPICORE") -> list[tuple[list[str], Any]]:
     """
-    Map env vars like RPICORE_NETWORK_PORT=5353
-    to cfg["network"]["port"] = 5353.
+    Env vars like RPICORE_NETWORK_PORT=5353 as [(["modules", "network", "port"], 5353)].
+    Others (RPICORE_USER, RPICORE_PROFILE…) aren't settings of a module and mean something else.
     """
+    names = set(cfg.get("modules") or {}) | {p.parent.name for p in _CODE_DIR.glob("*/module.py")}
+    out: list[tuple[list[str], Any]] = []
     for key, val in os.environ.items():
         if not key.startswith(prefix + "_"):
             continue
-        parts = key[len(prefix) + 1:].lower().split("_")
-        node = cfg
-        for part in parts[:-1]:
-            node = node.setdefault(part, {})
-        # attempt type coercion
+        name, _, rest = key[len(prefix) + 1:].lower().partition("_")
+        if name not in names or not rest:
+            continue
+        path, node = ["modules", name], (cfg.get("modules") or {}).get(name)
+        # names of settings contain underscores too, so only an existing section is taken as one
+        while isinstance(node, dict):
+            inner = [k for k, v in node.items() if isinstance(v, dict) and rest.startswith(f"{k}_")]
+            if not inner:
+                break
+            section = max(inner, key=len)
+            path, node, rest = [*path, section], node[section], rest[len(section) + 1:]
         try:
-            node[parts[-1]] = yaml.safe_load(val)
+            value = yaml.safe_load(val)
         except Exception:
-            node[parts[-1]] = val
+            value = val
+        out.append(([*path, rest], value))
+    return out
+
+
+def _put(cfg: dict, values: list[tuple[list[str], Any]]) -> dict:
+    for path, value in values:
+        node = cfg
+        for part in path[:-1]:
+            if not isinstance(node.get(part), dict):
+                node[part] = {}
+            node = node[part]
+        node[path[-1]] = copy.deepcopy(value)
     return cfg
 
 
@@ -124,6 +145,7 @@ class ConfigLoader:
         self._cache: dict[str, Any] = {}
         self._save_lock = threading.Lock()
         self.broken = ""        # name of the copy of a config.yaml that couldn't be read
+        self._own_profile = ""  # core.profile written in config.yaml
 
     def load_all(self) -> dict[str, Any]:
         """Build the merged global config."""
@@ -141,8 +163,9 @@ class ConfigLoader:
         # hardware profile (lite = Pi Zero 2 W class, smooth = Pi 4/5): sits under the user
         # config, so anything the user set explicitly still wins
         user = self._load_user()
-        prof = (os.environ.get("RPICORE_PROFILE") or (user.get("core") or {}).get("profile")
-                or DEFAULT_PROFILE).strip().lower()
+        core = user.get("core")
+        self._own_profile = str((core.get("profile") if isinstance(core, dict) else "") or "")
+        prof = (os.environ.get("RPICORE_PROFILE") or self._own_profile or DEFAULT_PROFILE).strip().lower()
         if prof not in PROFILES:
             log.warning("Unknown profile %r — using %s", prof, DEFAULT_PROFILE)
             prof = DEFAULT_PROFILE
@@ -150,14 +173,12 @@ class ConfigLoader:
         # what save_user() compares against: everything below the user layer (+ env and the
         # chosen profile), so the user file keeps only real user choices and a later profile
         # switch still takes effect
-        self._base = _apply_env(_deep_merge(cfg, {"core": {"profile": prof}}))
+        merged = _deep_merge(cfg, user)
+        env = _env_values(merged)
+        self._base = _put(_deep_merge(cfg, {"core": {"profile": prof}}), env)
 
-        # user overrides
-        cfg = _deep_merge(cfg, user)
-        cfg.setdefault("core", {})["profile"] = prof
-
-        # env overrides
-        cfg = _apply_env(cfg)
+        # user overrides, then env overrides
+        cfg = _put(merged, [*env, (["core", "profile"], prof)])
 
         self._cache = cfg
         return cfg
@@ -221,6 +242,8 @@ class ConfigLoader:
         """Persist current in-memory config to the user config file."""
         with self._save_lock:
             data = _diff(self._cache, getattr(self, "_base", {}) or {})
+            if self._own_profile:
+                data["core"] = {**(data.get("core") or {}), "profile": self._own_profile}
             text = yaml.safe_dump(data, default_flow_style=False, allow_unicode=True)
             write_atomic(_USER_CFG, text)
             write_atomic(_GOOD_CFG, text, mode=0o600, sync=False)

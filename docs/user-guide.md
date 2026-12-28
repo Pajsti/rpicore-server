@@ -9,7 +9,7 @@ the start page. This guide quotes the Czech labels; switch to CZ to see them exa
 
 The first page asks for the dashboard password (default `rpicore`; change it under **Systém ›
 Zabezpečení** right after installing). **Zapamatovat zařízení (30 dní)** keeps you signed in on that
-browser for 30 days.
+browser for 30 days, also after RPIcore restarts. Changing the password signs out all the others.
 
 Other people can get their own access with limited rights; see **Přístup** below.
 
@@ -103,7 +103,8 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
 ### Chytrá domácnost, Automatizace, Google Cast
 - **Automatizace**: GPIO pins, IF → THEN rules (triggers such as `time:7:10` or
   `event:fishfeeder.started`, actions such as `camera:clip:140`) and physical **pin switches** with
-  single / double / triple press and hold actions.
+  single / double / triple press and hold actions. More rules and switches can use the same pin.
+  A rule planned by time or interval doesn't run again just because RPIcore restarted.
 - **Chytrá domácnost**: Home Assistant and MQTT.
 - **Google Cast**: find Cast devices and send a URL, the camera or radio to them.
 
@@ -111,12 +112,13 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
 
 - **Síť**: Pi-hole (status, pause, upstream DNS, gravity update) and WireGuard peers.
 - **Úložiště**: Samba on/off, shared folders, Samba users (**Přidat / změnit heslo**), USB disks and
-  manual mounting.
+  manual mounting. Mounted disks are remembered by their UUID, so they come back in any USB port.
 - **Tunel**: Cloudflare Tunnel routes and a quick tunnel.
 
 ## Nástroje
 
-- **Monitor** – processor, memory and temperature history.
+- **Monitor** – processor, memory and temperature history; **planned jobs**: a command run every day at a
+  time (`07:30`), every N seconds (`*/300`) or once per start of the Pi (`boot`).
 - **Vývoj** – script runner and processes.
 - **Logy** – live log with a filter.
 - **Terminál** – run commands on the Pi.
@@ -126,7 +128,8 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
 ### Systém
 - **Vzhled** – theme; how to install the dashboard as an app.
 - **Informace** – hostname, IP, uptime, Pi time, temperature, RAM; **Podrobnosti**.
-- **Ovládání** – restart or stop RPIcore, restart or power off the Pi (each asks first).
+- **Ovládání** – restart or stop RPIcore, restart or power off the Pi (each asks first). Needs the
+  *Konzole / logy* permission.
 - **Zabezpečení** – change the dashboard password; **Přegenerovat portál** rewrites the start page. With the
   gateway on, **Které heslo** chooses between RPIcore and *Vstup z internetu* (start page, Pi-hole and WLED).
 - **Ventilátor (rpifan)** – switch the fan on or off by hand. Above 50 °C the fan returns to

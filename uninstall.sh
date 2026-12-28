@@ -88,6 +88,7 @@ if [[ -f /var/www/html/index.html ]] && grep -q "rpicore-portal" /var/www/html/i
     if ask "Smazat rozcestník RPIcore z /var/www/html (Pi-hole zůstane)?" y; then
         rmf /var/www/html/index.html
         rmf /var/www/html/rpicore-portal.js
+        rmf /var/www/html/rpicore-icons
         rmf /var/www/html/admin/img/rpicore
     fi
 fi

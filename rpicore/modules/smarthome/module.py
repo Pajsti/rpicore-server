@@ -21,7 +21,7 @@ from collections import deque
 from dataclasses import dataclass, field, asdict
 from typing import Any
 
-from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge
+from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge, num
 
 DEFAULTS: dict[str, Any] = {
     "ha": {
@@ -41,6 +41,7 @@ DEFAULTS: dict[str, Any] = {
         "bmp280": {
             "enabled": False,
             "i2c_address": "0x76",
+            "i2c_bus":     1,
         },
     },
     "mqtt": {
@@ -101,6 +102,7 @@ class SmartHomeModule(BaseModule):
 
         # MQTT client (optional)
         self._mqtt = None
+        self._sensor_errors: dict[str, str] = {}      # sensor → its last error, logged once
 
     # ── lifecycle ──────────────────────────────────────────────────────────────
 
@@ -198,7 +200,7 @@ class SmartHomeModule(BaseModule):
         self.ha_call_service(domain, "turn_off", {"entity_id": entity_id})
 
     def _ha_poll_loop(self) -> None:
-        interval = self._config["ha"]["poll_interval"]
+        interval = num(self._config["ha"]["poll_interval"], 30, lo=1)
         while not self._stop_event.is_set():
             try:
                 self._poll_ha_entities()
@@ -226,76 +228,57 @@ class SmartHomeModule(BaseModule):
     # ── Local sensor polling ──────────────────────────────────────────────────
 
     def _sensor_poll_loop(self) -> None:
-        interval = self._config["sensors"]["poll_interval"]
+        interval = num(self._config["sensors"]["poll_interval"], 10, lo=1)
         while not self._stop_event.is_set():
             self._read_local_sensors()
             self._stop_event.wait(interval)
 
     def _read_local_sensors(self) -> None:
-        cfg = self._config["sensors"]
+        """One sensor that fails must not stop the reading of the others."""
+        for name, read in (("dht22", self._read_dht22), ("bmp280", self._read_bmp280)):
+            cfg = self._config["sensors"][name]
+            if not cfg["enabled"]:
+                continue
+            try:
+                read(cfg)
+                error = ""
+            except ImportError as exc:
+                error = f"missing library: {exc.name}"
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+            if error and error != self._sensor_errors.get(name):
+                self.log.warning("%s can't be read: %s", name.upper(), error)
+            self._sensor_errors[name] = error
 
-        # DHT22 temperature + humidity
-        if cfg["dht22"]["enabled"]:
-            self._read_dht22(cfg["dht22"]["pin"])
-
-        # BMP280 temperature + pressure
-        if cfg["bmp280"]["enabled"]:
-            self._read_bmp280(cfg["bmp280"]["i2c_address"])
-
-    def _read_dht22(self, pin: int) -> None:
-        try:
-            import Adafruit_DHT  # type: ignore
-            humidity, temperature = Adafruit_DHT.read_retry(Adafruit_DHT.DHT22, pin)
-            if temperature is not None:
-                self._record_reading("sensor.temperature", round(temperature, 1), "°C")
-                self._bus.emit("smarthome.sensor", {
-                    "sensor": "dht22",
-                    "temperature": round(temperature, 1),
-                    "humidity": round(humidity, 1) if humidity else None,
-                })
-                self._check_rules("sensor.temperature", temperature)
-                if humidity:
-                    self._record_reading("sensor.humidity", round(humidity, 1), "%")
-                    self._check_rules("sensor.humidity", humidity)
-        except ImportError:
-            # Try RPi.GPIO bit-bang fallback (simplified)
-            self.log.debug("Adafruit_DHT not available, skipping DHT22 read")
-
-    def _read_bmp280(self, addr_str: str) -> None:
-        try:
-            import smbus2  # type: ignore
-            addr = int(addr_str, 16)
-            bus = smbus2.SMBus(1)
-            # Read calibration data (registers 0x88–0x9F)
-            calib = bus.read_i2c_block_data(addr, 0x88, 24)
-            dig_T1 = calib[1] << 8 | calib[0]
-            dig_T2 = self._signed16(calib[3] << 8 | calib[2])
-            dig_T3 = self._signed16(calib[5] << 8 | calib[4])
-
-            data = bus.read_i2c_block_data(addr, 0xF7, 6)
-            adc_T = (data[3] << 12) | (data[4] << 4) | (data[5] >> 4)
-
-            # BMP280 temperature formula
-            var1 = (adc_T / 16384.0 - dig_T1 / 1024.0) * dig_T2
-            var2 = ((adc_T / 131072.0 - dig_T1 / 8192.0) ** 2) * dig_T3
-            t_fine = var1 + var2
-            temperature = t_fine / 5120.0
-
-            self._record_reading("sensor.bmp280_temp", round(temperature, 1), "°C")
+    def _read_dht22(self, cfg: dict) -> None:
+        import Adafruit_DHT  # type: ignore
+        humidity, temperature = Adafruit_DHT.read_retry(Adafruit_DHT.DHT22, int(cfg["pin"]))
+        if temperature is not None:
+            self._record_reading("sensor.temperature", round(temperature, 1), "°C")
             self._bus.emit("smarthome.sensor", {
-                "sensor": "bmp280",
+                "sensor": "dht22",
                 "temperature": round(temperature, 1),
+                "humidity": round(humidity, 1) if humidity else None,
             })
-            self._check_rules("sensor.bmp280_temp", temperature)
-            bus.close()
-        except ImportError:
-            self.log.debug("smbus2 not available, skipping BMP280 read")
-        except Exception as exc:
-            self.log.debug("BMP280 read failed: %s", exc)
+            self._check_rules("sensor.temperature", temperature)
+            if humidity:
+                self._record_reading("sensor.humidity", round(humidity, 1), "%")
+                self._check_rules("sensor.humidity", humidity)
 
-    @staticmethod
-    def _signed16(val: int) -> int:
-        return val - 65536 if val > 32767 else val
+    def _read_bmp280(self, cfg: dict) -> None:
+        # the sensor sleeps until it's told to measure, the driver takes care of that
+        from rpicore.modules.utility.bme280 import BME280
+        sensor = BME280(int(cfg.get("i2c_bus", 1)), int(str(cfg["i2c_address"]), 16))
+        try:
+            temperature = sensor.read()["temperature"]
+        finally:
+            sensor.close()
+        self._record_reading("sensor.bmp280_temp", round(temperature, 1), "°C")
+        self._bus.emit("smarthome.sensor", {
+            "sensor": "bmp280",
+            "temperature": round(temperature, 1),
+        })
+        self._check_rules("sensor.bmp280_temp", temperature)
 
     def _record_reading(self, entity: str, value: Any, unit: str = "") -> None:
         if entity not in self._history:
@@ -407,14 +390,19 @@ class SmartHomeModule(BaseModule):
             client = mqtt.Client()
         if cfg.get("username"):
             client.username_pw_set(cfg["username"], cfg.get("password", ""))
-        client.on_connect = lambda *a: self.log.info("MQTT connected")
+        def connected(_client, _userdata, _flags, code, *_):
+            if code == 0:
+                self.log.info("MQTT connected to %s:%s", cfg["host"], cfg["port"])
+            else:
+                self.log.warning("MQTT server refused the connection: %s", code)
+        client.on_connect = connected
         try:
-            client.connect(cfg["host"], int(cfg["port"]), keepalive=60)
+            # doesn't wait for the server: the loop connects, also when the server comes up later or goes away
+            client.connect_async(cfg["host"], int(cfg["port"]), keepalive=60)
             client.loop_start()
             self._mqtt = client
-            self.log.info("MQTT connected to %s:%s", cfg["host"], cfg["port"])
         except Exception as exc:
-            self.log.warning("MQTT connect failed: %s", exc)
+            self.log.warning("MQTT can't be used: %s", exc)
 
     def _on_sensor_for_mqtt(self, data: dict) -> None:
         if not self._mqtt:
@@ -427,8 +415,8 @@ class SmartHomeModule(BaseModule):
             self._mqtt.publish(topic, str(v), retain=True)
 
     def mqtt_publish(self, topic: str, payload: str, retain: bool = False) -> None:
-        if not self._mqtt:
-            raise RuntimeError("MQTT not connected")
+        if not self._mqtt or not self._mqtt.is_connected():
+            raise RuntimeError("MQTT není připojené")
         self._mqtt.publish(topic, payload, retain=retain)
 
     # ── queries ────────────────────────────────────────────────────────────────

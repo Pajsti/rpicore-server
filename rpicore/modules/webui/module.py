@@ -9,14 +9,14 @@ WebUI Module v3.0
 - All API/page routes protected by auth middleware + per-IP permissions
 """
 from __future__ import annotations
-import hashlib, hmac, html as _html, ipaddress, json, logging, os, re, queue, secrets, socket, threading, time, subprocess, mimetypes
+import hashlib, hmac, html as _html, ipaddress, json, logging, os, re, queue, secrets, socket, stat, threading, time, subprocess, mimetypes
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, parse_qs, quote
 from rpicore.core.files import write_atomic
 from rpicore.core.http_server import LOOPBACK as _LOOPBACK, BoundedServer as _Server
-from rpicore.modules.base import BaseModule, ModuleInfo
+from rpicore.modules.base import BaseModule, ModuleInfo, num
 
 try:
     from rpicore.core.logger import LOG_FILE
@@ -121,25 +121,89 @@ def _redact(cfg: Any) -> Any:
     return cfg
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")       # colours in a log written by older versions
+
+
+def _follow_log(path: Path, go_on, poll: float = 0.3):
+    """New lines of the log, also after it was rotated (renamed and started anew). None = nothing new now."""
+    def text(raw: bytes) -> str:
+        return _ANSI.sub("", raw.decode(errors="replace")).rstrip()
+
+    f = open(path, "rb")
+    try:
+        f.seek(0, 2)
+        while go_on():
+            if line := f.readline():
+                yield text(line)
+                continue
+            try:
+                now, mine = os.stat(path), os.fstat(f.fileno())
+                if (now.st_dev, now.st_ino) != (mine.st_dev, mine.st_ino) or now.st_size < f.tell():
+                    fresh = open(path, "rb")
+                    for line in f.readlines():               # written just before the change
+                        yield text(line)
+                    f.close(); f = fresh
+                    continue
+            except FileNotFoundError:                        # in the middle of the change
+                pass
+            yield None
+            time.sleep(poll)
+    finally:
+        f.close()
+
+
 class _SessionStore:
+    """Signed-in browsers. Those with "Zapamatovat zařízení" are also in a file and stay signed in after a restart.
+    The file has only hashes of the tokens, so nobody can sign in with it, and belongs to one password:
+    when that changes in any way (even in config.yaml), the file counts for nothing."""
     def __init__(self):
-        self._sessions: dict[str, float] = {}  # token → expires_ts
+        self._sessions: dict[str, float] = {}  # hash of the token → expires_ts
+        self._kept: set[str] = set()           # the remembered ones
+        self._file: Path | None = None
+        self._password = lambda: ""
         self._lock = threading.Lock()
+
+    def open(self, file: Path, password) -> None:
+        """Keep the remembered ones in *file*. *password()* is the stored password they belong to."""
+        with self._lock:
+            self._file, self._password = file, password
+            try:
+                saved = json.loads(file.read_text())
+                if saved["for"] == _sha256(password()):
+                    kept = {str(k): float(v) for k, v in saved["sessions"].items() if time.time() < float(v)}
+                    self._sessions.update(kept); self._kept |= set(kept)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+                _log.warning("Remembered sign-ins can't be read, everybody signs in again: %s", e)
+
+    def _save(self) -> None:
+        self._kept &= set(self._sessions)
+        if self._file:
+            try:
+                write_atomic(self._file, json.dumps({"for": _sha256(self._password()),
+                                                     "sessions": {k: self._sessions[k] for k in sorted(self._kept)}}), mode=0o600)
+            except OSError as e:
+                _log.warning("Remembered sign-ins can't be saved: %s", e)
 
     def create(self, remember: bool) -> str:
         token   = secrets.token_hex(32)
         expires = time.time() + (SESSION_LONG if remember else SESSION_SHORT)
         with self._lock:
-            self._sessions[token] = expires
+            self._sessions[_sha256(token)] = expires
             if len(self._sessions) > SESSION_MAX:
                 oldest = min(self._sessions, key=self._sessions.get)
                 del self._sessions[oldest]
+            if remember:
+                self._kept.add(_sha256(token))
+                self._save()
         return token
 
     def valid(self, token: str) -> bool:
         if not token:
             return False
         with self._lock:
+            token = _sha256(token)
             exp = self._sessions.get(token, 0)
             if time.time() < exp:
                 return True
@@ -148,11 +212,17 @@ class _SessionStore:
 
     def revoke(self, token: str):
         with self._lock:
+            token = _sha256(token)
             self._sessions.pop(token, None)
+            if token in self._kept:
+                self._save()
 
     def revoke_all(self, keep: str = ""):
         with self._lock:
-            self._sessions = {t: e for t, e in self._sessions.items() if keep and t == keep}
+            keep = _sha256(keep) if keep else ""
+            self._sessions = {t: e for t, e in self._sessions.items() if t == keep}
+            if self._kept:
+                self._save()               # also the one that stays: it belongs to the new password now
 
 
 _store = _SessionStore()
@@ -1271,7 +1341,8 @@ class _H(BaseHTTPRequestHandler):
             elif nocache:
                 self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -1281,25 +1352,17 @@ class _H(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
-        log_path = Path(LOG_FILE)
         last_ping = time.time()
         allowed = self._still_allowed("console")
         try:
-            with open(log_path, errors="replace") as f:
-                f.seek(0, 2)
-                while not self.webui._stopping.is_set() and allowed():
-                    line = f.readline()
-                    if line:
-                        payload = json.dumps({"line": line.rstrip()})
-                        self.wfile.write(f"data: {payload}\n\n".encode())
-                        self.wfile.flush()
-                    else:
-                        # keep-alive comment also detects disconnected clients
-                        if time.time() - last_ping > 15:
-                            self.wfile.write(b": ping\n\n")
-                            self.wfile.flush()
-                            last_ping = time.time()
-                        time.sleep(0.3)
+            for line in _follow_log(Path(LOG_FILE), lambda: not self.webui._stopping.is_set() and allowed()):
+                if line is not None:
+                    self.wfile.write(f"data: {json.dumps({'line': line})}\n\n".encode())
+                    self.wfile.flush()
+                elif time.time() - last_ping > 15:       # keep-alive comment also detects disconnected clients
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    last_ping = time.time()
         except Exception:
             pass
 
@@ -1362,7 +1425,9 @@ class WebuiModule(BaseModule):
 
     def __init__(self, config, event_bus):
         merged = {**DEFAULTS, **config}
+        self._plain_pw = ""           # the hash of a plain password is a new one at every start
         if not merged.get("password_hash"):
+            self._plain_pw = merged.get("password") or "rpicore"
             merged["password_hash"] = _hash_password(merged.get("password") or "rpicore")
             self._default_pw = (merged.get("password") or "rpicore") == "rpicore"
         else:
@@ -1389,6 +1454,7 @@ class WebuiModule(BaseModule):
         h, p = self._config["host"], int(self._config["port"])
         handler = type("H", (_H,), {"webui": self})
         self._stopping.clear()
+        self._open_sessions()
         self._bus.tap(self._on_event)
         try:
             self._server = _Server((h, p), handler)
@@ -1514,9 +1580,15 @@ class WebuiModule(BaseModule):
             return {"ok": True, "token": store.create(remember), "remember": remember}
         return {"ok": False}
 
+    def _open_sessions(self) -> None:
+        state = Path.home() / ".local/share/rpicore"
+        mine = lambda: self._plain_pw or self._config.get("password_hash", "")
+        _store.open(state / "sessions.json", mine)
+        _gate_store.open(state / "sessions-gateway.json", lambda: self._config.get("gateway_password_hash") or mine())
+
     def _store_password_hash(self, h: str) -> None:
         self._config["password_hash"] = h
-        self._config["password"] = ""     # never keep the plain text password on disk
+        self._config["password"] = self._plain_pw = ""     # never keep the plain text password on disk
         self._default_pw = False
         self._persist("password_hash", "password")
 
@@ -1596,8 +1668,17 @@ class WebuiModule(BaseModule):
 
     # ── API ───────────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _timezone() -> dict:
+        """Times in the API are the Pi's local time; a phone in another time zone needs to know which one."""
+        out = {"utc_offset": time.localtime().tm_gmtoff}
+        name = os.path.realpath("/etc/localtime").replace("\\", "/").partition("zoneinfo/")[2]
+        if name and not os.environ.get("TZ"):
+            out["tz"] = name.removeprefix("posix/")
+        return out
+
     def _host_info(self) -> dict:
-        info = {"hostname": socket.gethostname(), "time": time.strftime("%Y-%m-%d %H:%M:%S")}
+        info = {"hostname": socket.gethostname(), "time": time.strftime("%Y-%m-%d %H:%M:%S"), **self._timezone()}
         try:
             import psutil
             info["uptime_s"] = int(time.time() - psutil.boot_time())
@@ -1655,7 +1736,8 @@ class WebuiModule(BaseModule):
         out = {"modules": modules, "available": mgr.available_modules(),
                "stats": stats, "advice": advice, "host": self._host_info(),
                "profile": mgr._config.get("core", "profile", default="lite"),
-               "ui": mgr._config.get("ui", default={}) or {}}
+               "ui": mgr._config.get("ui", default={}) or {},
+               "gateway": bool(self._config.get("gateway"))}
         broken = getattr(mgr._config, "broken", "")
         if broken and (perms is None or "config" in perms):
             out["config_broken"] = broken
@@ -1760,7 +1842,7 @@ class WebuiModule(BaseModule):
                 f.seek(0, 2)
                 size = f.tell()
                 f.seek(max(0, size - n * 400))
-                lines = f.read().decode(errors="replace").splitlines()[-n:]
+                lines = _ANSI.sub("", f.read().decode(errors="replace")).splitlines()[-n:]
             if mod_filter:
                 lines = [l for l in lines if mod_filter.lower() in l.lower()]
             return {"lines": lines}
@@ -1821,13 +1903,9 @@ class WebuiModule(BaseModule):
             elif action == "enable":  mgr.enable(name)
             elif action == "disable": mgr.disable(name)
             elif action == "autostart_on":
-                mgr._config.set("modules", name, "auto_start", True)
-                if name in mgr._loaded: mgr._loaded[name]._config["auto_start"] = True
-                mgr._config.save_user()
+                mgr.set_autostart(name, True)
             elif action == "autostart_off":
-                mgr._config.set("modules", name, "auto_start", False)
-                if name in mgr._loaded: mgr._loaded[name]._config["auto_start"] = False
-                mgr._config.save_user()
+                mgr.set_autostart(name, False)
             else: return {"ok": False, "error": f"unknown: {action}"}
             return {"ok": True}
         except Exception as e:
@@ -1967,14 +2045,23 @@ class WebuiModule(BaseModule):
     def _do_shutdown(self):
         """"Zastavit RPIcore": the unit has Restart=on-failure, so only an exit with an error brings it
         back, as the button promises. `systemctl stop rpicore` stops it for good."""
-        time.sleep(1); mgr = self._manager
-        if mgr: mgr.stop_all()
+        time.sleep(1)
+        self._stop_modules()
         os._exit(1)
 
     def _do_restart(self):
-        time.sleep(1); import sys; mgr = self._manager
-        if mgr: mgr.stop_all()
+        import sys
+        time.sleep(1)
+        self._stop_modules()
         os.execv(sys.executable, [sys.executable] + sys.argv)
+
+    def _stop_modules(self, limit: float = 40) -> None:
+        """A module that hangs must not leave RPIcore half stopped, without the dashboard to try again."""
+        if self._manager:
+            t = threading.Thread(target=self._manager.stop_all, daemon=True, name="webui-stop-all")
+            t.start(); t.join(limit)
+            if t.is_alive():
+                self.log.error("Some module hasn't stopped in %s s, going on without it", limit)
 
     def _cam(self):
         mgr = self._manager
@@ -2016,14 +2103,16 @@ class WebuiModule(BaseModule):
     def _api_wol(self, body):
         mac   = self._clean_mac(body.get("mac", ""))
         bcast = body.get("broadcast") or "255.255.255.255"
-        port  = int(body.get("port", 9))
+        port  = num(body.get("port"), 9 if body.get("port") in (None, "") else 0)
         if not mac:
             return {"ok": False, "error": f"Neplatná MAC: {body.get('mac', '')}"}
+        if port != int(port) or not 1 <= port <= 65535:
+            return {"ok": False, "error": "Port musí být číslo 1–65535"}
         try:
             pkt = bytes.fromhex("ff" * 6 + mac.replace(":", "") * 16)
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-                s.sendto(pkt, (bcast, port))
+                s.sendto(pkt, (str(bcast), int(port)))
             return {"ok": True, "message": f"WOL odesláno na {mac}"}
         except Exception as e:
             return {"ok": False, "error": str(e)}
@@ -2045,8 +2134,7 @@ class WebuiModule(BaseModule):
             devices.append({"name": str(body.get("name") or mac)[:64], "mac": mac,
                             "broadcast": body.get("broadcast") or "255.255.255.255"})
         try:
-            self._WOL_FILE.parent.mkdir(parents=True, exist_ok=True)
-            self._WOL_FILE.write_text(json.dumps(devices, indent=2))
+            write_atomic(self._WOL_FILE, json.dumps(devices, indent=2))
             return {"ok": True, "devices": devices}
         except Exception as e:
             return {"ok": False, "error": str(e)}
@@ -2082,17 +2170,21 @@ class WebuiModule(BaseModule):
         base = snap_dir if folder == "snapshots" else rec_dir
         if not base.exists():
             return {"files": [], "folder": str(base)}
-        files = []
+        files, entries = [], []
         try:
-            entries = sorted((f for f in base.iterdir() if f.is_file()),
-                             key=lambda x: x.stat().st_mtime, reverse=True)
+            for f in base.iterdir():
+                if not f.name.startswith("."):
+                    try:
+                        s = f.stat()
+                    except OSError:
+                        continue                 # deleted just now
+                    if stat.S_ISREG(s.st_mode):
+                        entries.append((f, s))
         except OSError as e:
             return {"files": [], "folder": str(base), "error": str(e)}
+        entries.sort(key=lambda x: x[1].st_mtime, reverse=True)
         total = 0
-        for f in entries:
-            if f.name.startswith("."):
-                continue
-            s = f.stat()
+        for f, s in entries:
             total += s.st_size
             if len(files) < 500:
                 files.append({"name": f.name, "path": str(f),

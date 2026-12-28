@@ -20,7 +20,8 @@ from typing import Any
 
 import psutil
 
-from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge
+from rpicore.core.lastruns import LastRuns
+from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge, num
 
 DEFAULTS: dict[str, Any] = {
     "monitor_interval": 10,   # seconds between samples
@@ -86,6 +87,9 @@ class UtilityModule(BaseModule):
 
         self._stop = threading.Event()
         self._jobs: dict[str, CronJob] = {}
+        self._runs = LastRuns("jobs.json")
+        self._since: dict[str, float] = {}      # job id → what "*/N" counts from
+        self._last_error = ""
         self._history: list[dict] = []
         self._latest: dict = {}
 
@@ -100,6 +104,10 @@ class UtilityModule(BaseModule):
         for j in self._config.get("jobs", []):
             jb = CronJob(**{k: v for k, v in j.items()
                             if k in CronJob.__dataclass_fields__})
+            try:
+                jb.cron = self._parse_cron(jb.cron)
+            except ValueError as exc:
+                self.log.warning("Job '%s' won't run: %s", jb.name, exc)
             self._jobs[jb.id] = jb
 
     # ── lifecycle ──────────────────────────────────────────────────────────────
@@ -109,8 +117,11 @@ class UtilityModule(BaseModule):
         t = threading.Thread(target=self._loop, daemon=True, name="utility-monitor")
         t.start()
         threading.Thread(target=self._climate_loop, daemon=True, name="utility-climate").start()
-        for job in self._jobs.values():
-            if job.cron == "boot" and job.enabled:
+        now = time.time()
+        for job in list(self._jobs.values()):
+            job.last_run = self._runs.get(job.id)       # a restart of RPIcore isn't a reason to run it again
+            self._since[job.id] = job.last_run or now
+            if job.cron == "boot" and job.enabled and self._runs.first_since_boot(job.id):
                 self._run_job(job)
         self.log.info("Utility module started")
 
@@ -124,13 +135,29 @@ class UtilityModule(BaseModule):
     # ── main loop ──────────────────────────────────────────────────────────────
 
     def _loop(self) -> None:
-        interval = self._config["monitor_interval"]
+        next_sample = 0.0
         while not self._stop.is_set():
-            stats = self._collect_stats()
-            self._check_alerts(stats)
-            self._check_throttle(stats)
-            self._tick_jobs()
-            self._stop.wait(interval)
+            if time.monotonic() >= next_sample:
+                self._guarded(self._sample)
+                next_sample = time.monotonic() + num(self._config["monitor_interval"], 10, lo=1)
+            self._guarded(self._tick_jobs)
+            # jobs are planned to the minute, so they are checked more often than a long interval measures
+            self._stop.wait(min(max(next_sample - time.monotonic(), 0.2), 10))
+
+    def _sample(self) -> None:
+        stats = self._collect_stats()
+        self._check_alerts(stats)
+        self._check_throttle(stats)
+
+    def _guarded(self, step) -> None:
+        """One failure must not end the monitoring. The same error is logged only once."""
+        try:
+            step()
+        except Exception as exc:
+            text = f"{step.__name__}: {exc!r}"
+            if text != self._last_error:
+                self._last_error = text
+                self.log.error("Monitoring failed: %s", text, exc_info=True)
 
     # ── klima (BME280) ─────────────────────────────────────────────────────────
 
@@ -249,7 +276,7 @@ class UtilityModule(BaseModule):
 
         # rolling history
         self._history.append(stats)
-        limit = self._config.get("history_samples", 30)
+        limit = int(num(self._config.get("history_samples"), 30, lo=1))
         if len(self._history) > limit:
             self._history = self._history[-limit:]
 
@@ -295,15 +322,15 @@ class UtilityModule(BaseModule):
 
     def _check_alerts(self, s: dict) -> None:
         pairs = [
-            ("cpu_percent", self._config["alert_cpu"],  "system.alert.cpu"),
-            ("ram_percent", self._config["alert_ram"],  "system.alert.ram"),
-            ("cpu_temp",    self._config["alert_temp"], "system.alert.temp"),
+            ("cpu_percent", num(self._config["alert_cpu"],  DEFAULTS["alert_cpu"]),  "system.alert.cpu"),
+            ("ram_percent", num(self._config["alert_ram"],  DEFAULTS["alert_ram"]),  "system.alert.ram"),
+            ("cpu_temp",    num(self._config["alert_temp"], DEFAULTS["alert_temp"]), "system.alert.temp"),
         ]
         for key, threshold, event in pairs:
             val = s.get(key, 0)
             if val > threshold:
                 self._bus.emit(event, {"value": val, "threshold": threshold})
-                self.log.warning("ALERT %s: %.1f > %s", key, val, threshold)
+                self.log.warning("ALERT %s: %.1f > %g", key, val, threshold)
 
     # ── smart throttle ─────────────────────────────────────────────────────────
 
@@ -312,9 +339,9 @@ class UtilityModule(BaseModule):
         if not tc.get("enabled"):
             return
 
-        overheating = s.get("cpu_temp",    0) >= tc["temp_threshold"]
-        high_cpu    = s.get("cpu_percent", 0) >= tc["cpu_threshold"]
-        high_ram    = s.get("ram_percent", 0) >= tc["ram_threshold"]
+        overheating = s.get("cpu_temp",    0) >= self._limit("temp_threshold")
+        high_cpu    = s.get("cpu_percent", 0) >= self._limit("cpu_threshold")
+        high_ram    = s.get("ram_percent", 0) >= self._limit("ram_threshold")
 
         if not (overheating or high_cpu or high_ram):
             return
@@ -342,6 +369,9 @@ class UtilityModule(BaseModule):
             self._throttled[top] = time.time()
             # ask manager to stop via event (manager listens on _core.stop_module)
             self._bus.emit("_core.stop_module", {"module": top, "reason": "throttle"})
+
+    def _limit(self, key: str) -> float:
+        return num(self._config["throttle"].get(key), DEFAULTS["throttle"][key])
 
     def _throttle_candidates(self) -> list[dict]:
         """
@@ -371,7 +401,7 @@ class UtilityModule(BaseModule):
                 continue
             candidates.append({
                 "module": name,
-                "cost":   costs.get(name, 5),
+                "cost":   num(costs.get(name), 5),
             })
 
         return sorted(candidates, key=lambda x: x["cost"], reverse=True)
@@ -387,9 +417,9 @@ class UtilityModule(BaseModule):
 
         tc = self._config["throttle"]
         issues = []
-        if s.get("cpu_temp",    0) > tc["temp_threshold"]: issues.append("overheating")
-        if s.get("cpu_percent", 0) > tc["cpu_threshold"]:  issues.append("high CPU")
-        if s.get("ram_percent", 0) > tc["ram_threshold"]:  issues.append("high RAM")
+        if s.get("cpu_temp",    0) > self._limit("temp_threshold"): issues.append("overheating")
+        if s.get("cpu_percent", 0) > self._limit("cpu_threshold"):  issues.append("high CPU")
+        if s.get("ram_percent", 0) > self._limit("ram_threshold"):  issues.append("high RAM")
 
         candidates = self._throttle_candidates() if issues else []
         return {
@@ -404,27 +434,39 @@ class UtilityModule(BaseModule):
 
     # ── cron jobs ──────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _parse_cron(cron: str) -> str:
+        """The plan in one form ("7:00" → "07:00"); raises when it can't be one."""
+        cron = str(cron).strip()
+        m = re.match(r"^(\d{1,2}):(\d{2})$", cron)
+        if m and int(m[1]) < 24 and int(m[2]) < 60:
+            return f"{int(m[1]):02d}:{m[2]}"
+        if cron == "boot" or (re.match(r"^\*/\d+(\.\d+)?$", cron) and float(cron[2:]) >= 1):
+            return cron
+        raise ValueError("Plán musí být HH:MM, */N (sekundy) nebo boot")
+
     def _tick_jobs(self) -> None:
-        now          = time.time()
-        current_time = time.strftime("%H:%M")
+        now = time.time()
         for job in list(self._jobs.values()):
-            if not job.enabled:
+            if not job.enabled or job.cron == "boot":
                 continue
-            if job.cron == "boot":
-                continue
-            elif job.cron.startswith("*/"):
-                secs = float(job.cron[2:])
-                if now - job.last_run >= secs:
+            if job.cron.startswith("*/"):
+                since = self._since.setdefault(job.id, now)
+                if since > now + 60:                    # the clock went back
+                    self._since[job.id] = now
+                elif now - since >= num(job.cron[2:], 1e12):
                     self._run_job(job)
-            elif re.match(r"^\d{2}:\d{2}$", job.cron):
-                if current_time == job.cron and now - job.last_run > 59:
-                    self._run_job(job)
+            elif time.strftime("%H:%M", time.localtime(now)) == job.cron \
+                    and time.localtime(job.last_run)[:5] != time.localtime(now)[:5]:
+                self._run_job(job)
 
     def _run_job(self, job: CronJob) -> None:
         import subprocess as sp
         self.log.info("Cron '%s': %s", job.name, job.command)
-        job.last_run  = time.time()
+        job.last_run  = self._since[job.id] = time.time()
         job.run_count += 1
+        if not (job.cron.startswith("*/") and num(job.cron[2:], 0) < 300):    # often = spare the card
+            self._runs.set(job.id, job.last_run)
         threading.Thread(
             target=sp.run, args=(job.command,),
             kwargs={"shell": True}, daemon=True
@@ -433,24 +475,32 @@ class UtilityModule(BaseModule):
 
     def add_job(self, name: str, cron: str, command: str) -> dict:
         import uuid
-        cron = cron.strip()
-        if not (cron == "boot" or re.match(r"^\*/\d+(\.\d+)?$", cron)
-                or re.match(r"^\d{2}:\d{2}$", cron)):
-            raise ValueError("Plán musí být HH:MM, */N (sekundy) nebo boot")
+        cron = self._parse_cron(cron)
         if not name or not command:
             raise ValueError("Vyplň název i příkaz")
         job = CronJob(id=str(uuid.uuid4())[:8], name=name,
                       cron=cron, command=command)
         self._jobs[job.id] = job
+        self._count_from_now(job)
         self._persist_jobs()
         return asdict(job)
 
+    def _count_from_now(self, job: CronJob) -> None:
+        """A new or switched on job waits for its time; "boot" for the next start of the Pi."""
+        self._since[job.id] = time.time()
+        if job.cron == "boot":
+            self._runs.first_since_boot(job.id)
+
     def remove_job(self, job_id: str) -> None:
         del self._jobs[job_id]
+        self._runs.forget(job_id)
         self._persist_jobs()
 
     def toggle_job(self, job_id: str, enabled: bool) -> None:
-        self._jobs[job_id].enabled = bool(enabled)
+        job = self._jobs[job_id]
+        if enabled and not job.enabled:
+            self._count_from_now(job)
+        job.enabled = bool(enabled)
         self._persist_jobs()
 
     def _persist_jobs(self) -> None:

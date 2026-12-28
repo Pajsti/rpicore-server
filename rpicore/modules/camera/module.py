@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from rpicore.core.http_server import BoundedServer
-from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge
+from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge
 from rpicore.modules.camera.saver import LowStream
 from rpicore.modules.camera.zones import ZoneDetector, clean_zones
 
@@ -271,11 +271,16 @@ class CameraModule(BaseModule):
         self._bus.on("camera.set_mode",    lambda d: self.set_mode(d.get("mode", "away")))
         self._bus.on("camera.toggle_mode", lambda _: self.toggle_mode())
         self._bus.on("camera.save_clip",   self._on_clip_event)
+        self._bus.on("_core.camera_stream", self._on_stream_asked)
         # Persist generated token to config.yaml so it survives restarts
         self._bus.emit("_core.module_config_changed", {
             "module": "camera",
             "config": {"stream_token": self._stream_token},
         })
+
+    def _on_stream_asked(self, data: dict) -> None:
+        if self._status == ModuleStatus.RUNNING:
+            data["stream"] = (int(self._config.get("stream_port", 8080)), self._stream_token)
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -708,10 +713,16 @@ class CameraModule(BaseModule):
 
     def _clip_worker(self, pre: list, path: Path, fps: float, reason: str) -> None:
         tmp = path.with_name("." + path.name)          # hidden until finished
-        proc = subprocess.Popen(
-            ["ffmpeg", "-loglevel", "error", "-y", "-f", "mjpeg", "-framerate", str(fps),
-             "-i", "pipe:0", "-c:v", "copy", "-f", "matroska", str(tmp)],
-            stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            proc = subprocess.Popen(
+                ["ffmpeg", "-loglevel", "error", "-y", "-f", "mjpeg", "-framerate", str(fps),
+                 "-i", "pipe:0", "-c:v", "copy", "-f", "matroska", str(tmp)],
+                stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        except OSError as exc:                         # not installed, or no memory for it at the moment
+            with self._clip_lock:                      # or the frames would pile up and no other clip start
+                self._clip_q = self._clip_path = self._clip_audio = None
+            self.log.error("Clip failed, ffmpeg didn't start: %s", exc)
+            return
         frames = 0
         t_first = self._clip_started            # capture time of the first (pre-buffered) frame
         t_last = t_first

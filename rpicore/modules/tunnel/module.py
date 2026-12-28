@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import shutil
 import subprocess
 import tempfile
@@ -33,7 +34,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge
+from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge
 
 DEFAULTS: dict[str, Any] = {
     "backend":   "cloudflare",       # cloudflare | ngrok | bore
@@ -122,7 +123,7 @@ class TunnelModule(BaseModule):
 
     def stop(self) -> None:
         self._stop_event.set()
-        for proc in (self._proc, self._auth_proc):
+        for proc in (self._proc, self._auth_proc):      # also a quick tunnel
             if proc and proc.poll() is None:
                 proc.terminate()
                 try:
@@ -256,6 +257,7 @@ class TunnelModule(BaseModule):
                 self._config["cloudflare"]["tunnel_id"]   = tid
                 self._config["cloudflare"]["credentials_file"] = \
                     str(Path.home() / ".cloudflared" / f"{tid}.json")
+                self._persist("cloudflare")
                 self.log.info("Tunnel '%s' created — ID: %s", name, tid)
                 return tid
         raise RuntimeError(f"Could not parse tunnel ID from:\n{result.stdout}")
@@ -274,6 +276,7 @@ class TunnelModule(BaseModule):
             check=True
         )
         self._config["cloudflare"]["domain"] = subdomain
+        self._persist("cloudflare")
         self.log.info("DNS route set: %s → tunnel", subdomain)
 
     def cf_list(self) -> list[dict]:
@@ -346,13 +349,17 @@ class TunnelModule(BaseModule):
 
         self._proc = subprocess.Popen(args, stdout=subprocess.PIPE,
                                       stderr=subprocess.STDOUT, text=True)
-        t = threading.Thread(target=self._watch_ngrok_url, daemon=True, name="ngrok")
-        t.start()
-        self._threads.append(t)
+        # its output has to be read, or ngrok stops working once the pipe is full
+        for run, args in ((self._watch_ngrok_url, ()), (self._drain, (self._proc,))):
+            t = threading.Thread(target=run, args=args, daemon=True, name="ngrok")
+            t.start()
+            self._threads.append(t)
 
     def _watch_ngrok_url(self) -> None:
         """Poll ngrok local API to get the public URL."""
         for _ in range(20):
+            if self._stop_event.is_set():
+                return
             try:
                 import urllib.request
                 with urllib.request.urlopen(
@@ -372,7 +379,7 @@ class TunnelModule(BaseModule):
                         return
             except Exception:
                 pass
-            time.sleep(1)
+            self._stop_event.wait(1)
         self.log.warning("Could not retrieve ngrok URL from local API")
 
     # ── bore ──────────────────────────────────────────────────────────────────
@@ -402,9 +409,10 @@ class TunnelModule(BaseModule):
     # ── output watcher ────────────────────────────────────────────────────────
 
     def _watch_output(self) -> None:
-        if not self._proc:
+        proc = self._proc
+        if not proc:
             return
-        for line in self._proc.stdout:
+        for line in proc.stdout:
             line = line.rstrip()
             self.log.debug("[tunnel] %s", line)
             # Cloudflare logs the URL
@@ -415,6 +423,14 @@ class TunnelModule(BaseModule):
                             self._public_url = word
                             self._bus.emit("tunnel.started",
                                            {"backend": "cloudflare", "url": word})
+        self._ended(proc)
+
+    def _ended(self, proc) -> None:
+        """The tunnel program went away by itself."""
+        if proc is self._proc and not self._stop_event.is_set():
+            self._proc, self._public_url = None, ""
+            self.log.error("The tunnel has ended (exit code %s)", proc.wait())
+            self._set_status(ModuleStatus.ERROR)
 
     # ── install hints ─────────────────────────────────────────────────────────
 
@@ -441,6 +457,7 @@ class TunnelModule(BaseModule):
         """
         Instant public URL with NO account via trycloudflare.com.
         URL is random and temporary (lost on restart). Good for testing.
+        The module counts as running then, so it can be stopped like any other tunnel.
         """
         if not shutil.which("cloudflared"):
             self._print_cf_install_hint()
@@ -448,40 +465,49 @@ class TunnelModule(BaseModule):
 
         port = int(port)
         # replace a previous quick tunnel instead of leaking it
-        if self._proc and self._proc.poll() is None:
-            self._proc.terminate()
+        old, self._proc, self._public_url = self._proc, None, ""
+        if old and old.poll() is None:
+            old.terminate()
+        self._stop_event.clear()
         self.log.info("Starting quick tunnel (no account) on port %d…", port)
-        proc = subprocess.Popen(
+        self._proc = proc = subprocess.Popen(
             ["cloudflared", "tunnel", "--no-autoupdate", "--url", f"http://localhost:{port}"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
         )
-        deadline = time.monotonic() + 40
-        while time.monotonic() < deadline:
-            line = proc.stdout.readline()
-            if not line:
-                if proc.poll() is not None:
-                    break
-                continue
-            self.log.debug("[quick-tunnel] %s", line.rstrip())
-            for word in line.split():
-                if "trycloudflare.com" in word and word.startswith("https://"):
-                    url = word.strip("|").strip()
-                    self.log.info("Quick tunnel URL: %s", url)
-                    self._public_url = url
-                    self._proc = proc
-                    # keep reading so cloudflared never blocks on a full pipe
-                    t = threading.Thread(target=self._drain, args=(proc,), daemon=True)
-                    t.start()
-                    self._bus.emit("tunnel.started", {"backend": "quick", "url": url})
-                    return url
-        proc.kill()
-        raise RuntimeError("Could not get quick tunnel URL (je cloudflared online?)")
+        found: queue.Queue = queue.Queue()
+        threading.Thread(target=self._drain, args=(proc, found), daemon=True).start()
+        try:
+            url = found.get(timeout=40)
+        except queue.Empty:
+            url = ""
+        if self._proc is not proc:                      # stopped or replaced in the meantime
+            raise RuntimeError("Rychlý tunel byl zastaven")
+        if not url:
+            self._proc = None
+            proc.kill()
+            raise RuntimeError("Rychlý tunel se nepodařilo spustit (je RPi připojené k internetu?)")
+        self.log.info("Quick tunnel URL: %s", url)
+        self._public_url = url
+        self._set_status(ModuleStatus.RUNNING)
+        self._bus.emit("tunnel.started", {"backend": "quick", "url": url})
+        return url
 
-    def _drain(self, proc) -> None:
+    def _drain(self, proc, found: "queue.Queue | None" = None) -> None:
+        """Read everything the program writes, or it would stop at a full pipe. *found* gets the address
+        of a quick tunnel, "" = it ended without one."""
         for line in proc.stdout:
             self.log.debug("[tunnel] %s", line.rstrip())
+            for word in line.split() if found else ():
+                if "trycloudflare.com" in word and word.startswith("https://"):
+                    found.put(word.strip("|").strip())
+                    found = None
+                    break
+        if found:
+            found.put("")
+        else:
+            self._ended(proc)
 
     # ── status ─────────────────────────────────────────────────────────────────
 

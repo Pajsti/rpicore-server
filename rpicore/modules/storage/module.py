@@ -11,12 +11,17 @@ Features:
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
+from rpicore.core.files import write_atomic
 from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge
 
 DEFAULTS: dict[str, Any] = {
@@ -48,10 +53,14 @@ class StorageModule(BaseModule):
     def start(self) -> None:
         Path(self._config["default_mount_base"]).mkdir(parents=True, exist_ok=True)
 
-        for m in self._config.get("mounts", []):
+        for m in list(self._config.get("mounts", [])):
             if m.get("auto", False):
                 try:
-                    self.mount(m["device"], m["path"],
+                    device = self._current_device(m)
+                    if not device:
+                        self.log.info("Disk %s for %s isn't connected", m["uuid"], m["path"])
+                        continue
+                    self.mount(device, m["path"],
                                fstype=m.get("fstype", "auto"),
                                options=m.get("options", "defaults"))
                 except Exception as exc:
@@ -99,13 +108,34 @@ class StorageModule(BaseModule):
         self.log.info("Mounted %s → %s (%s)", device, path, fstype)
         self._bus.emit("storage.mounted", {"device": device, "path": path})
 
-        existing = [m["device"] for m in self._config.get("mounts", [])]
-        if device not in existing:
-            self._config.setdefault("mounts", []).append({
-                "device": device, "path": path,
-                "fstype": fstype, "options": options, "auto": False,
-            })
-            self._persist("mounts")
+        entry, uuid = self._saved_mount(device), self._uuid(device)
+        if entry is None:
+            entry = {"device": device, "path": path, "fstype": fstype, "options": options, "auto": False}
+            self._config.setdefault("mounts", []).append(entry)
+        elif (entry["device"], entry.get("uuid", "")) == (device, uuid):
+            return
+        entry["device"] = device
+        if uuid:
+            entry["uuid"] = uuid
+        self._persist("mounts")
+
+    # /dev/sda1 is only a place in the order in which the disks were found; after a restart another disk can be
+    # there. The UUID belongs to the disk.
+
+    def _uuid(self, device: str) -> str:
+        return self._run(["blkid", "-o", "value", "-s", "UUID", device], check=False).stdout.strip()
+
+    def _current_device(self, m: dict) -> str | None:
+        """Where the remembered disk is now; None = it isn't connected."""
+        if not m.get("uuid"):
+            return m["device"]              # remembered by an older version
+        link = Path("/dev/disk/by-uuid") / m["uuid"]
+        return os.path.realpath(link) if link.exists() else None
+
+    def _saved_mount(self, device: str) -> dict | None:
+        mounts, uuid = self._config.get("mounts", []), self._uuid(device)
+        return next((m for m in mounts if uuid and m.get("uuid") == uuid),
+                    next((m for m in mounts if m["device"] == device and not (uuid and m.get("uuid"))), None))
 
     def _best_mount_cmd(self, device: str, path: str,
                         fstype: str, options: str) -> list[str]:
@@ -150,15 +180,16 @@ class StorageModule(BaseModule):
             return "auto"
 
     def unmount(self, path_or_device: str, lazy: bool = False) -> None:
-        args = ["umount"]
-        if lazy:
-            args.append("-l")
-        args.append(path_or_device)
-        result = self._run(args, check=False)
+        """Raises when the disk can't be unmounted, so nobody pulls it out in the middle of a write.
+        *lazy* only hides it and finishes once nobody uses it: it isn't safe to disconnect then."""
+        result = self._run(["umount", *(["-l"] if lazy else []), path_or_device], check=False)
         if result.returncode != 0:
-            # try lazy unmount as fallback
-            self.log.warning("Normal unmount failed, trying lazy unmount")
-            self._run(["umount", "-l", path_or_device], check=False)
+            err = result.stderr.strip()
+            self.log.warning("Unmounting %s failed: %s", path_or_device, err)
+            if "busy" in err:
+                raise RuntimeError("Disk se právě používá, odpojit nejde. Zavři soubory, které jsou na něm otevřené "
+                                   "(i z jiných zařízení v síti), a zkus to znovu.")
+            raise RuntimeError(err or f"umount: {result.returncode}")
         self.log.info("Unmounted %s", path_or_device)
         self._bus.emit("storage.unmounted", {"target": path_or_device})
 
@@ -167,7 +198,8 @@ class StorageModule(BaseModule):
         try:
             with open("/proc/mounts") as f:
                 for line in f:
-                    parts = line.split()
+                    # a space in the path is written as \040
+                    parts = [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), p) for p in line.split()]
                     if len(parts) >= 4:
                         result.append({
                             "device": parts[0],
@@ -201,8 +233,11 @@ class StorageModule(BaseModule):
         mounted_devs = {m["device"] for m in mounts}
 
         drives = []
-        def _walk(devices, parent_rm=False):
+        def _walk(devices, parent_rm=False, maker=("", "")):
             for dev in devices:
+                # lsblk knows the maker of the disk only, and of an SD card not even that (null)
+                own = tuple((dev.get(k) or "").strip() for k in ("vendor", "model"))
+                own = own if any(own) else maker
                 rm   = dev.get("rm") in (True, "1", "true", 1) or parent_rm
                 tp   = dev.get("type", "")
                 name = dev.get("name", "")
@@ -214,6 +249,7 @@ class StorageModule(BaseModule):
                     if mnt in ("/", "/boot", "/boot/firmware", "/home"):
                         pass
                     else:
+                        folder = re.sub(r"[^\w.-]+", "_", dev.get("label") or "").strip("._") or name
                         drives.append({
                             "device":     path,
                             "name":       name,
@@ -223,13 +259,13 @@ class StorageModule(BaseModule):
                             "mountpoint": mnt,
                             "mounted":    path in mounted_devs or bool(mnt),
                             "removable":  rm,
-                            "vendor":     dev.get("vendor", "").strip(),
-                            "model":      dev.get("model", "").strip(),
-                            "suggest_path": f"/mnt/rpicore/{dev.get('label') or name}",
+                            "vendor":     own[0],
+                            "model":      own[1],
+                            "suggest_path": f"/mnt/rpicore/{folder}",
                         })
                 # recurse into children
                 for child in dev.get("children", []):
-                    _walk([child], rm or dev.get("rm") in (True,"1",1))
+                    _walk([child], rm, own)
 
         _walk(data.get("blockdevices", []))
 
@@ -269,12 +305,11 @@ class StorageModule(BaseModule):
         }
 
     def set_auto_mount(self, device: str, enable: bool) -> None:
-        for m in self._config.get("mounts", []):
-            if m["device"] == device:
-                m["auto"] = bool(enable)
-                self._persist("mounts")
-                return
-        raise KeyError(f"Device '{device}' not in config mounts")
+        m = self._saved_mount(device)
+        if m is None:
+            raise KeyError(f"Device '{device}' not in config mounts")
+        m["auto"] = bool(enable)
+        self._persist("mounts")
 
     # ── Samba shares ──────────────────────────────────────────────────────────
 
@@ -416,13 +451,29 @@ class StorageModule(BaseModule):
                 lines.append(f"   valid users = {' '.join(share['valid_users'])}")
             lines.append("")
 
-        conf_path = Path(cfg["config_path"])
+        conf_path, body = Path(cfg["config_path"]), "\n".join(lines)
         try:
-            conf_path.parent.mkdir(parents=True, exist_ok=True)
-            conf_path.write_text("\n".join(lines))
+            self._keep_foreign_conf(conf_path)
+            write_atomic(conf_path, f"{self._SMB_HEAD}{hashlib.md5(body.encode()).hexdigest()}\n{body}")
             self.log.info("smb.conf written to %s", conf_path)
         except PermissionError:
             self.log.warning("No permission to write %s (dry run)", conf_path)
+
+    _SMB_HEAD = "# Written by RPIcore, changes made here are replaced (a copy is kept). "
+
+    def _keep_foreign_conf(self, path: Path) -> None:
+        """A smb.conf that RPIcore didn't write, or that somebody changed since, is copied aside first."""
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return
+        head, _, body = text.partition("\n")
+        own = (head == f"{self._SMB_HEAD}{hashlib.md5(body.encode()).hexdigest()}"
+               or text.startswith("[global]\n   workgroup = "))          # written by an older version
+        if not own:
+            aside = path.with_name(time.strftime(f"{path.name}.before-rpicore-%Y%m%d-%H%M%S"))
+            shutil.copy2(path, aside)
+            self.log.warning("%s was changed outside RPIcore, its copy is %s", path, aside)
 
     def apply_smb(self) -> str:
         """Write smb.conf from current config and (re)start or stop smbd."""
@@ -473,7 +524,8 @@ class StorageModule(BaseModule):
 
     def _run(self, args: list[str], check: bool = True) -> subprocess.CompletedProcess:
         try:
-            return subprocess.run(args, check=check, capture_output=True, text=True)
+            return subprocess.run(args, check=check, capture_output=True, text=True,
+                                  env={**os.environ, "LC_ALL": "C.UTF-8"})      # messages in one language
         except FileNotFoundError:
             self.log.warning("Command not found: %s", args[0])
             return subprocess.CompletedProcess(args, 127, stdout="",

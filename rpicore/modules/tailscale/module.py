@@ -58,21 +58,20 @@ class TailscaleModule(BaseModule):
         try:
             r = subprocess.run(["tailscale", "status", "--json"],
                                capture_output=True, text=True, timeout=5)
-            if r.returncode == 0:
-                import json
-                self._status_cache = json.loads(r.stdout)
+            import json
+            self._status_cache = json.loads(r.stdout) if r.returncode == 0 else {}     # {} = the daemon doesn't run
         except Exception:
             pass
         return self._status_cache
 
     def get_ip(self) -> str:
         s = self._refresh_status()
-        ips = s.get("TailscaleIPs", [])
+        ips = s.get("TailscaleIPs") or []
         return ips[0] if ips else ""
 
     def get_hostname(self) -> str:
         s = self._refresh_status()
-        return s.get("Self", {}).get("HostName", "")
+        return (s.get("Self") or {}).get("HostName", "")
 
     def is_connected(self) -> bool:
         s = self._refresh_status()
@@ -97,8 +96,8 @@ class TailscaleModule(BaseModule):
     def get_status_info(self) -> dict:
         base = super().get_status_info()
         s = self._refresh_status()
-        base["connected"]  = self.is_connected()
-        base["ip"]         = self.get_ip()
-        base["hostname"]   = self.get_hostname()
-        base["peers"]      = len(s.get("Peer", {}))
+        base["connected"]  = s.get("BackendState", "") == "Running"
+        base["ip"]         = next(iter(s.get("TailscaleIPs") or []), "")
+        base["hostname"]   = (s.get("Self") or {}).get("HostName", "")
+        base["peers"]      = len(s.get("Peer") or {})
         return base

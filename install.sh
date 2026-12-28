@@ -32,6 +32,13 @@ warn(){ echo -e "  ${Y}!${N}  $*"; }
 err() { echo -e "  ${R}✘${N}  $*"; }
 hdr() { echo -e "\n${C}══════════════════════════════════════════════${N}"; echo -e "  $*"; echo -e "${C}══════════════════════════════════════════════${N}"; }
 run_as_user() { sudo -u "$REAL_USER" bash -c "$1"; }
+FAILED=()                                    # co se nepovedlo, vypíše se na konci
+fail() { warn "$*"; FAILED+=("$*"); }
+fetch() {   # fetch <adresa> <cíl>  – program z internetu; po nepovedeném stažení nezůstane prázdný soubor
+    local t; t=$(mktemp)
+    if curl -fsSL --retry 2 -o "$t" "$1" && [[ -s "$t" ]] && install -m 755 "$t" "$2"; then rm -f "$t"; return 0; fi
+    rm -f "$t"; fail "Stažení selhalo: $1"; return 1
+}
 ask() {   # ask "otázka" y|n  → návratový kód 0 = ano
     local msg="$1" def="${2:-y}" var hint
     [[ "$def" == "y" ]] && hint="A/n" || hint="a/N"
@@ -44,7 +51,8 @@ ask() {   # ask "otázka" y|n  → návratový kód 0 = ano
 MODEL=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo "neznámý model")
 MEM_MB=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) / 1024 ))
 CORES=$(nproc)
-if [[ "$MODEL" =~ Zero|"Pi 3"|"Pi 2"|"Model B Rev"|"Model A" ]] || (( MEM_MB < 1500 )); then
+# ("Raspberry Pi Model …" bez čísla je první generace)
+if [[ "$MODEL" =~ Zero|"Pi 3"|"Pi 2"|"Pi Model" ]] || (( MEM_MB < 1500 )); then
     REC_PROFILE=lite
 else
     REC_PROFILE=smooth
@@ -295,8 +303,17 @@ $INST_CAM   && PKGS+=(ffmpeg v4l-utils)
 if $VERIFY_ONLY; then
     for pkg in "${PKGS[@]}"; do dpkg -s "$pkg" &>/dev/null && ok "$pkg" || warn "$pkg chybí"; done
 else
-    apt-get update -qq
-    apt-get install -y -qq "${PKGS[@]}" >/dev/null && ok "Balíčky nainstalovány"
+    apt-get update -qq || warn "Seznam balíčků se nepodařilo aktualizovat (je Pi připojené k internetu?)"
+    if apt-get install -y -qq "${PKGS[@]}" >/dev/null; then
+        ok "Balíčky nainstalovány"
+    else
+        # jeden balíček, který systém nemá, zastaví instalaci všech – zkusit po jednom
+        inf "Zkouším balíčky po jednom…"
+        MISSING=()
+        for pkg in "${PKGS[@]}"; do apt-get install -y -qq "$pkg" &>/dev/null || MISSING+=("$pkg"); done
+        if (( ${#MISSING[@]} )); then fail "Nenainstalované balíčky: ${MISSING[*]}  (podrobnosti: sudo apt install ${MISSING[*]})"
+        else ok "Balíčky nainstalovány"; fi
+    fi
     # dnsmasq je potřeba jen pro hotspot (RPIcore si ho spustí sám).
     # Zapnutý by při startu obsadil port 53 a Pi-hole by nenastartoval.
     systemctl disable --now dnsmasq &>/dev/null && ok "dnsmasq vypnut (port 53 pro Pi-hole)" || true
@@ -311,8 +328,8 @@ if $INST_PIHOLE; then
         warn "Instalátor Pi-hole je interaktivní – postupuj podle průvodce."
         warn "Dialog 'Static IP' → Continue (Tailscale dává stabilní adresu)"
         echo ""
-        curl -sSL https://install.pi-hole.net | bash
-        ok "Pi-hole nainstalován"
+        curl -sSL https://install.pi-hole.net | bash || true
+        command -v pihole &>/dev/null && ok "Pi-hole nainstalován" || fail "Pi-hole se nenainstaloval"
     fi
 fi
 
@@ -323,8 +340,8 @@ if $INST_CF; then
         ok "cloudflared už je nainstalovaný"
     else
         [[ "$(uname -m)" == "aarch64" ]] && CF_BIN="cloudflared-linux-arm64" || CF_BIN="cloudflared-linux-arm"
-        wget -q -O /usr/local/bin/cloudflared "https://github.com/cloudflare/cloudflared/releases/latest/download/$CF_BIN"
-        chmod +x /usr/local/bin/cloudflared && ok "cloudflared nainstalován"
+        fetch "https://github.com/cloudflare/cloudflared/releases/latest/download/$CF_BIN" /usr/local/bin/cloudflared \
+            && ok "cloudflared nainstalován" || true
     fi
 fi
 
@@ -334,7 +351,8 @@ if $INST_SPOT; then
     if command -v librespot &>/dev/null; then
         ok "librespot už je nainstalovaný ($(librespot --version 2>/dev/null | head -1))"
     else
-        curl -sL https://dtcooper.github.io/raspotify/install.sh | bash && ok "raspotify (librespot) nainstalován"
+        curl -sL https://dtcooper.github.io/raspotify/install.sh | bash || true
+        command -v librespot &>/dev/null && ok "raspotify (librespot) nainstalován" || fail "raspotify (librespot) se nenainstaloval"
     fi
     # RPIcore spouští librespot sám – služba raspotify by vytvořila druhé zařízení
     systemctl disable --now raspotify &>/dev/null || true
@@ -351,7 +369,7 @@ if $INST_SPOT; then
                 ok "Spotify Soloist → /usr/local/lib/rpicore/soloist ($(/usr/local/lib/rpicore/soloist --version 2>/dev/null | head -1))"
                 inf "API klíč: developer.spotify.com › Dashboard › Spotify Soloist API Key → vlož ho ve WebUI › Média"
             else
-                warn "Stažení Spotify Soloist selhalo"
+                fail "Stažení Spotify Soloist selhalo"
             fi
             rm -rf "$T"
         else
@@ -367,12 +385,12 @@ fi
 # ── [5] Google Home / Cast ────────────────────────────────────────────────────
 if $INST_CAST; then
     hdr "[5] Google Home / Cast"
-    if [[ -f /usr/local/bin/go2rtc ]]; then
+    if [[ -s /usr/local/bin/go2rtc ]]; then          # prázdný soubor = dřívější nepovedené stažení
         ok "go2rtc už je nainstalovaný"
     else
         [[ "$(uname -m)" == "aarch64" ]] && G2R="go2rtc_linux_arm64" || G2R="go2rtc_linux_arm"
-        wget -q -O /usr/local/bin/go2rtc "https://github.com/AlexxIT/go2rtc/releases/latest/download/$G2R"
-        chmod +x /usr/local/bin/go2rtc && ok "go2rtc nainstalován"
+        fetch "https://github.com/AlexxIT/go2rtc/releases/latest/download/$G2R" /usr/local/bin/go2rtc \
+            && ok "go2rtc nainstalován" || true
     fi
 fi
 
@@ -384,11 +402,22 @@ else
     run_as_user "python3 -m venv --system-site-packages '$VENV_DIR'"
     "$VENV_DIR/bin/pip" install -q --upgrade pip
     "$VENV_DIR/bin/pip" install -q click pyyaml psutil "passlib[bcrypt]" paho-mqtt
-    $INST_CAST && "$VENV_DIR/bin/pip" install -q pychromecast zeroconf && ok "pychromecast nainstalován"
+    if $INST_CAST; then
+        "$VENV_DIR/bin/pip" install -q pychromecast zeroconf && ok "pychromecast nainstalován" || fail "pychromecast se nenainstaloval"
+    fi
     ok "Python venv připraven ($VENV_DIR)"
     PY="$VENV_DIR/bin/python"
 fi
-if $DEPS_ONLY; then hdr "✔  Závislosti hotové"; exit 0; fi
+show_failed() {
+    (( ${#FAILED[@]} )) || return 0
+    echo ""
+    err "Nepovedlo se (spusť instalátor znovu, až bude internet v pořádku):"
+    printf '        • %s\n' "${FAILED[@]}"
+}
+if $DEPS_ONLY; then
+    if (( ${#FAILED[@]} )); then hdr "!  Závislosti nainstalované jen částečně"; show_failed; exit 1; fi
+    hdr "✔  Závislosti hotové"; exit 0
+fi
 
 # ── [7] RPIcore ───────────────────────────────────────────────────────────────
 hdr "[7] RPIcore"
@@ -478,8 +507,9 @@ echo ""
 ok "RPIcore  → http://${MY_IP}:${PORT}/rpicore   (výchozí heslo: rpicore – hned ho změň)"
 command -v pihole    &>/dev/null && ok "Pi-hole  → https://${MY_IP}/admin/   (rozcestník: http://${MY_IP}/)"
 command -v librespot &>/dev/null && ok "Spotify Connect (librespot)"
-[[ -f /usr/local/bin/go2rtc ]]   && ok "go2rtc (Google Cast přijímač)"
+[[ -s /usr/local/bin/go2rtc ]]   && ok "go2rtc (Google Cast přijímač)"
 $NEED_REBOOT && inf "Restartuj Pi kvůli změně GPU paměti:  sudo reboot"
+show_failed
 echo ""
 echo "  Stav:          systemctl status rpicore   ·   rpicore status"
 echo "  Logy:          journalctl -u rpicore -f"

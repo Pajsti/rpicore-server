@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge
+from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge, num
 from rpicore.modules.media.bt_receiver import RECEIVER_DEFAULTS, BtReceiverMixin
 
 DEFAULTS: dict[str, Any] = {
@@ -227,6 +227,15 @@ class _MPDClient:
         return items
 
 
+class _NoMPD:
+    """Stands in for the client while MPD is switched off: false, and any use of it says why."""
+    def __bool__(self):
+        return False
+
+    def __getattr__(self, name):
+        raise RuntimeError("Přehrávač MPD je vypnutý")
+
+
 # ── Module ────────────────────────────────────────────────────────────────────
 
 class MediaModule(BtReceiverMixin, BaseModule):
@@ -244,7 +253,8 @@ class MediaModule(BtReceiverMixin, BaseModule):
         self._persist_timers: dict[str, threading.Timer] = {}
         self._persist_lock = threading.Lock()
 
-        self._mpd: _MPDClient | None = None
+        self._mpd: _MPDClient | _NoMPD = _NoMPD()
+        self._mpd_ready = False
         self._mpd_lock = threading.RLock()   # watcher thread + API calls share one socket
         self._go2rtc_proc = None
         self._spotify_proc = None
@@ -252,6 +262,7 @@ class MediaModule(BtReceiverMixin, BaseModule):
         self._threads: list[threading.Thread] = []
         self._last_song    = ""
         self._bt_connected = False
+        self._bt_wanted = True               # False after "Odpojit": don't connect the speaker again by itself
         self._active_output = "default"
         self._rx_init()
 
@@ -259,44 +270,26 @@ class MediaModule(BtReceiverMixin, BaseModule):
 
     def start(self):
         self._stop_event.clear()
+        self._bt_wanted = True
         self._resolve_audio_output()
 
         if self._config["mpd"]["enabled"]:
             self._ensure_mpd_conf()
             self._start_mpd_daemon()
-            # retry connection a few times — MPD may take a moment to start
-            for attempt in range(5):
-                try:
-                    self._mpd = _MPDClient(
-                        self._config["mpd"]["host"],
-                        self._config["mpd"]["port"],
-                    )
-                    self._mpd.connect()
+            self._mpd = _MPDClient(self._config["mpd"]["host"], self._config["mpd"]["port"])
+            self._mpd_ready = False
+            for _ in range(5):             # MPD may take a moment to start
+                if self._mpd_setup():
                     break
-                except Exception:
-                    if attempt == 4:
-                        self.log.warning("Could not connect to MPD after 5 attempts")
-                        self._mpd = None
-                    else:
-                        time.sleep(1)
-
-            if self._mpd:
-                # enable all outputs that might be disabled
-                try:
-                    for out in self._mpd.outputs():
-                        if out.get("outputenabled") == "0":
-                            self._mpd.enableoutput(out["outputid"])
-                    self._mpd.setvol(self._config["volume"])
-                    self.log.info("MPD connected (output: %s)", self._active_output)
-                    self._restore_dac_volume_later()
-                except Exception as e:
-                    self.log.warning("MPD setup warning: %s", e)
+                time.sleep(1)
+            else:                          # with a big library or a slow card even longer
+                self.log.warning("MPD doesn't answer yet, trying again in the background")
 
             t = threading.Thread(target=self._watch_playback,
                                  daemon=True, name="media-watch")
             t.start(); self._threads.append(t)
 
-        if self._config["bluetooth"]["enabled"] and self._config["bluetooth"]["auto_connect"]:
+        if self._config["bluetooth"]["auto_connect"]:
             t = threading.Thread(target=self._bt_reconnect_loop,
                                  daemon=True, name="media-bt")
             t.start(); self._threads.append(t)
@@ -313,6 +306,23 @@ class MediaModule(BtReceiverMixin, BaseModule):
             threading.Timer(6, self._apply_bt_volume).start()
 
         self.log.info("Media module started")
+
+    def _mpd_setup(self) -> bool:
+        """Connect and give MPD what it needs: outputs on and our volume. False = it doesn't answer (yet)."""
+        try:
+            with self._mpd_lock:
+                self._mpd.connect()
+        except OSError:
+            return False
+        self._mpd_ready = True
+        try:
+            self._cmd(self._ensure_outputs)
+            self._cmd(self._mpd.setvol, self._config["volume"])
+            self.log.info("MPD connected (output: %s)", self._active_output)
+            self._restore_dac_volume_later()
+        except Exception as e:
+            self.log.warning("MPD setup warning: %s", e)
+        return True
 
     def _persist_later(self, key: str, delay: float = 2.0) -> None:
         """Uloží klíč configu, až [delay] s nepřijde další změna (RAM hned, SD karta jednou)."""
@@ -618,7 +628,7 @@ class MediaModule(BtReceiverMixin, BaseModule):
         if ok_conn:
             self._config["bluetooth"]["mac"]     = mac
             self._config["bluetooth"]["enabled"] = True
-            self._bt_connected = True
+            self._bt_connected = self._bt_wanted = True
             self._persist("bluetooth")
             self.log.info("BT paired + connected: %s", mac)
         else:
@@ -670,20 +680,26 @@ class MediaModule(BtReceiverMixin, BaseModule):
         return "Device" in out and "not available" not in out
 
     def bt_connect(self, mac: str | None = None) -> bool:
-        mac = (mac or self._config["bluetooth"].get("mac", "")).upper()
+        cfg = self._config["bluetooth"]
+        mac = (mac or cfg.get("mac", "")).strip().upper()
         if not mac:
-            raise ValueError("No MAC specified")
-        self._config["bluetooth"]["mac"]     = mac
-        self._config["bluetooth"]["enabled"] = True
+            raise ValueError("Zadej MAC adresu reproduktoru")
         # restart wireplumber first to ensure A2DP profile is loaded
         try:
             self._wp_restart()
             time.sleep(2)
         except Exception as exc:
             self.log.debug("wireplumber restart: %s", exc)
-        return self._bt_connect_silent(mac)
+        if not self._bt_connect_silent(mac):
+            return False                    # the speaker used until now stays chosen
+        self._bt_wanted = True
+        if (cfg.get("mac"), cfg.get("enabled")) != (mac, True):
+            cfg.update(mac=mac, enabled=True)
+            self._persist("bluetooth")
+        return True
 
     def bt_disconnect(self) -> None:
+        self._bt_wanted = False             # until the next connecting or start of the module
         mac = self._config["bluetooth"].get("mac", "")
         if mac:
             self._btctl(f"disconnect {mac}", timeout=10)
@@ -711,18 +727,20 @@ class MediaModule(BtReceiverMixin, BaseModule):
         }
 
     def _bt_reconnect_loop(self):
-        cfg      = self._config["bluetooth"]
-        interval = cfg.get("reconnect_interval", 30)
-        mac      = cfg.get("mac", "")
-        if not mac: return
         while not self._stop_event.is_set():
-            if not self._bt_is_connected(mac):
+            cfg = self._config["bluetooth"]         # the speaker can change while the module runs
+            mac = cfg.get("mac", "")
+            if mac and cfg.get("enabled") and self._bt_wanted and not self._bt_is_connected(mac):
                 self._bt_connected = False
                 self.log.debug("BT not connected — retrying %s", mac)
                 if self._bt_connect_silent(mac):
-                    self._stop_event.wait(5)
-                    self._apply_bt_volume()
-            self._stop_event.wait(interval)
+                    if not self._bt_wanted or cfg.get("mac") != mac:     # changed by the user in the meantime
+                        self._btctl(f"disconnect {mac}", timeout=10)
+                        self._bt_connected = False
+                    else:
+                        self._stop_event.wait(5)
+                        self._apply_bt_volume()
+            self._stop_event.wait(num(cfg.get("reconnect_interval"), 30, lo=5))
 
     # ── pipewire sink detection ───────────────────────────────────────────────
 
@@ -877,8 +895,6 @@ class MediaModule(BtReceiverMixin, BaseModule):
     # ── playback controls ─────────────────────────────────────────────────────
 
     def _cmd(self, fn, *args):
-        if not self._mpd:
-            raise RuntimeError("MPD not connected")
         with self._mpd_lock:
             try:
                 return fn(*args)
@@ -1261,12 +1277,16 @@ class MediaModule(BtReceiverMixin, BaseModule):
 
     def _embedded_picture(self, file: str) -> tuple[bytes, str] | None:
         """MPD ≥ 0.22 `readpicture`: obal vložený v MP3/FLAC. Vlastní krátké spojení – binární odpověď
-        by rozbila sdílený řádkový klient. Výsledek (i „nic“) se pamatuje."""
+        by rozbila sdílený řádkový klient. Výsledek (i „nic“) se pamatuje, chyba ne."""
         cache = self.__dict__.setdefault("_pic_cache", {})
         if file in cache:
             return cache[file]
         cfg = self._config.get("mpd", {})
         res = None
+        def got(data: bytes) -> bytes:
+            if not data:
+                raise ConnectionError("MPD connection closed")
+            return data
         try:
             with socket.create_connection((cfg.get("host", "localhost"), int(cfg.get("port", 6600))), timeout=5) as s:
                 f = s.makefile("rb")
@@ -1277,13 +1297,15 @@ class MediaModule(BtReceiverMixin, BaseModule):
                     s.sendall(f'readpicture "{q}" {off}\n'.encode())
                     size = binary = None
                     while True:
-                        line = f.readline().decode(errors="replace").rstrip("\n")
-                        if line == "OK" or line.startswith("ACK"):
+                        line = got(f.readline()).decode(errors="replace").rstrip("\n")
+                        if line.startswith("ACK"):       # e.g. the library is being updated
+                            raise RuntimeError(line)
+                        if line == "OK":
                             break
                         k, _, v = line.partition(": ")
                         if k == "size": size = int(v)
                         elif k == "binary":
-                            binary = int(v); data += f.read(binary); f.readline()   # \n za daty
+                            binary = int(v); data += f.read(binary); got(f.readline())   # \n za daty
                     if not binary or size is None or len(data) >= size or len(data) > 5_000_000:
                         break
                     off = len(data)
@@ -1294,6 +1316,7 @@ class MediaModule(BtReceiverMixin, BaseModule):
                     res = (data, kind[1])
         except Exception as e:
             self.log.debug("readpicture %s: %s", file, e)
+            return None
         if len(cache) > 200:
             cache.clear()
         cache[file] = res
@@ -1840,6 +1863,9 @@ class MediaModule(BtReceiverMixin, BaseModule):
 
     def _watch_playback(self):
         while not self._stop_event.is_set():
+            if not self._mpd_ready and not self._mpd_setup():       # it started later than we did
+                self._stop_event.wait(3)
+                continue
             try:
                 sp = self.spotify_state()
                 if (sp.get("state") == "play" and self._mpd
@@ -1876,6 +1902,7 @@ class MediaModule(BtReceiverMixin, BaseModule):
         if not os.path.exists(binary):
             self.log.warning("go2rtc not found — install via install.sh or webui Google Cast tab")
             return
+        self._stop_cast_receiver()
         (Path.home() / ".config/rpicore/go2rtc/go2rtc.yaml").unlink(missing_ok=True)    # older versions
         # go2rtc has no login and can start programs, so nothing of it is open to the network (by
         # default it also listens on 8554 and 8555), it has no file to save changes to, and it
@@ -1918,12 +1945,14 @@ class MediaModule(BtReceiverMixin, BaseModule):
 
     def cast_receiver_start(self):
         self._config.setdefault("cast_receiver", {})["enabled"] = True
+        self._persist("cast_receiver")
         self._start_cast_receiver()
         return self.cast_receiver_status()
 
     def cast_receiver_stop(self):
         self._stop_cast_receiver()
         self._config.setdefault("cast_receiver", {})["enabled"] = False
+        self._persist("cast_receiver")
         return {"running": False}
 
     # ── status ────────────────────────────────────────────────────────────────

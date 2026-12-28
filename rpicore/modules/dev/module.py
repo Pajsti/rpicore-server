@@ -15,6 +15,7 @@ from __future__ import annotations
 import io
 import os
 import runpy
+import signal
 import subprocess
 import sys
 import threading
@@ -91,7 +92,7 @@ class _DevHTTPHandler(BaseHTTPRequestHandler):
         elif self.path == "/_procs":
             import json
             info = {k: {"cmd": v["cmd"], "pid": v.get("pid"),
-                        "running": v.get("proc") and v["proc"].poll() is None}
+                        "running": self.dev_module._is_running(v)}
                     for k, v in self.dev_module._procs.items()}
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -291,30 +292,30 @@ class DevModule(BaseModule):
     def start_process(self, name: str, cmd: str,
                       env: dict[str, str] | None = None) -> int:
         """Start a long-running process and track it."""
-        if name in self._procs:
-            p = self._procs[name].get("proc")
-            if p and p.poll() is None:
-                raise RuntimeError(f"Process '{name}' is already running")
+        if name in self._procs and self._is_running(self._procs[name]):
+            raise RuntimeError(f"Process '{name}' is already running")
 
         merged_env = {**os.environ, **(env or {})}
         proc = subprocess.Popen(
             cmd, shell=True, env=merged_env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, bufsize=1
+            text=True, bufsize=1,
+            start_new_session=True          # a group of its own, so that everything it starts can be stopped
         )
-        self._procs[name] = {
+        self._procs[name] = info = {
             "cmd":        cmd,
             "proc":       proc,
             "pid":        proc.pid,
             "started_at": time.time(),
             "output":     [],
+            "ended":      threading.Event(),
         }
 
         # log output in background
         def _reader():
             for line in proc.stdout:
-                self._procs[name]["output"].append(line.rstrip())
-                self._procs[name]["output"] = self._procs[name]["output"][-500:]
+                info["output"] = [*info["output"], line.rstrip()][-500:]
+            info["ended"].set()             # nobody has the output open any more
 
         threading.Thread(target=_reader, daemon=True, name=f"proc-{name}").start()
         self.log.info("Process '%s' started (pid=%d): %s", name, proc.pid, cmd)
@@ -324,15 +325,32 @@ class DevModule(BaseModule):
     def stop_process(self, name: str) -> None:
         if name not in self._procs:
             raise KeyError(f"Process '{name}' not found")
-        proc = self._procs[name].get("proc")
-        if proc and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        info = self._procs[name]
+        if self._is_running(info):
+            # not only the shell, also the programs it has started
+            self._signal(info["proc"], "SIGTERM")
+            deadline = time.monotonic() + 5
+            while self._is_running(info) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if self._is_running(info):
+                self._signal(info["proc"], "SIGKILL")
         self.log.info("Process '%s' stopped", name)
         self._bus.emit("dev.process_stopped", {"name": name})
+
+    @staticmethod
+    def _is_running(info: dict) -> bool:
+        """The shell can be over while a program it started in the background still runs."""
+        return info["proc"].poll() is None or not info["ended"].is_set()
+
+    @staticmethod
+    def _signal(proc: subprocess.Popen, name: str) -> None:
+        try:
+            if hasattr(os, "killpg"):
+                os.killpg(proc.pid, getattr(signal, name))
+            else:
+                proc.kill()
+        except ProcessLookupError:
+            pass
 
     def get_process_output(self, name: str, lines: int = 50) -> list[str]:
         if name not in self._procs:
@@ -342,12 +360,11 @@ class DevModule(BaseModule):
     def list_processes(self) -> list[dict]:
         result = []
         for name, info in self._procs.items():
-            proc = info.get("proc")
             result.append({
                 "name":       name,
                 "cmd":        info["cmd"],
                 "pid":        info.get("pid"),
-                "running":    proc is not None and proc.poll() is None,
+                "running":    self._is_running(info),
                 "started_at": info.get("started_at"),
             })
         return result

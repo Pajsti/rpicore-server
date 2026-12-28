@@ -51,7 +51,7 @@ that file, copy it back to `config.yaml` and restart RPIcore. For the default se
 ## Configuration
 
 ```
-ENV  RPICORE_<MODULE>_<KEY>=value
+ENV  RPICORE_<MODULE>_<KEY>=value         ← e.g. RPICORE_MEDIA_MPD_PORT=6600 for media: mpd: port
   > ~/.config/rpicore/config.yaml          ← your settings
   > config/profiles/<lite|smooth>.yaml
   > config/default.yaml                    ← defaults, do not edit
@@ -89,6 +89,7 @@ What to keep:
 | Data | Path |
 |---|---|
 | RPIcore settings | `~/.config/rpicore/` |
+| Remembered browsers, feeding history, last runs of jobs and rules | `~/.local/share/rpicore/*.json` |
 | Recordings, snapshots | `~/recordings`, `~/snapshots` |
 | Music | `~/Music` |
 | Shared files | `~/File_storage_PUBLIC`, `~/File_storage_PERSONAL` |

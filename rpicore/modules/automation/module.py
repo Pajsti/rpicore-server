@@ -9,7 +9,8 @@ Features:
     Actions: camera.toggle_mode, module:start/stop, event:emit, shell:cmd
 
 Triggers: event:<n> | gpio:<pin>:<value> | time:<H:MM> | interval:<seconds>
-          (time accepts 7:00, 07:00 and 7.00 – compared as hour/minute, not as text)
+          (time accepts 7:00, 07:00 and 7.00 – compared as hour/minute, not as text;
+          gpio fires when the pin changes to the value; interval counts from the start or the last run)
 Actions:  gpio:set:<pin>:<HIGH|LOW> | event:emit:<n> | shell:<cmd> | module:<n>:<method>
           camera:home | camera:away | camera:toggle | camera:clip[:<seconds>]
 """
@@ -17,7 +18,8 @@ from __future__ import annotations
 import json, logging, subprocess, threading, time, uuid
 from dataclasses import dataclass, field
 from typing import Any
-from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge
+from rpicore.core.lastruns import LastRuns
+from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge, num
 
 log = logging.getLogger("rpicore.automation")
 
@@ -110,15 +112,23 @@ class AutomationModule(BaseModule):
         self._switches: dict[str, PinSwitch] = {}
         self._stop_event = threading.Event()
         self._threads: list[threading.Thread] = []
-        self._gpio_cache: dict[int, int] = {}
-        # Per-pin press tracking for multi-press detection
-        self._press_state: dict[int, dict] = {}
+        self._gpio_cache: dict[str, int] = {}       # rule id → what its pin read last time
+        self._runs = LastRuns("rules.json")
+        self._since: dict[str, float] = {}          # rule id → what "interval:" counts from
+        self._errors: dict[str, str] = {}           # rule or switch id → its last error, logged once
+        self._running: set[str] = set()             # actions in progress
+        # Press tracking for multi-press detection, by switch id (a pin can have more switches)
+        self._press_state: dict[str, dict] = {}
         self._out_pins: set[int] = set()     # pins we configured as outputs
         self._claimed_pins: set[int] = set() # every pin we touched (for cleanup)
 
         for r in merged.get("rules", []):
             rule = Rule.from_dict(r)
             self._rules[rule.id] = rule
+            try:
+                self._check_trigger(rule.trigger)
+            except ValueError as exc:
+                self.log.warning("Rule '%s' won't run: %s", rule.name, exc)
 
         for s in merged.get("pin_switches", []):
             sw = PinSwitch.from_dict(s)
@@ -138,6 +148,11 @@ class AutomationModule(BaseModule):
 
     def start(self) -> None:
         self._setup_gpio()      # stop() released the pins; without a pull resistor a button reads as held
+        self._gpio_cache.clear()
+        for rule in self._rules.values():       # a restart isn't a reason to run a rule again
+            last = self._runs.get(rule.id)
+            rule.last_fired = max(rule.last_fired, last)
+            self._since[rule.id] = last or time.time()
         self._stop_event.clear()
         t = threading.Thread(target=self._poll_loop, daemon=True, name="automation-poll")
         t.start()
@@ -175,8 +190,10 @@ class AutomationModule(BaseModule):
         for pin in self._config["gpio"]["inputs"]:
             self._safe_setup(int(pin), GPIO.IN, pull_up_down=GPIO.PUD_DOWN)
         for sw in self._switches.values():
-            pud = GPIO.PUD_UP if sw.pull == "up" else GPIO.PUD_DOWN
-            self._safe_setup(sw.pin, GPIO.IN, pull_up_down=pud)
+            self._setup_switch(sw)
+
+    def _setup_switch(self, sw: PinSwitch) -> None:
+        self._safe_setup(sw.pin, GPIO.IN, pull_up_down=GPIO.PUD_UP if sw.pull == "up" else GPIO.PUD_DOWN)
 
     def _safe_setup(self, pin: int, mode, **kw) -> None:
         try:
@@ -218,8 +235,31 @@ class AutomationModule(BaseModule):
         h, m = int(parts[0]), int(parts[1])
         return (h, m) if 0 <= h <= 23 and 0 <= m <= 59 else None
 
+    def _check_trigger(self, trigger: str) -> None:
+        """Raises when the trigger could never fire (or would fire all the time)."""
+        kind, _, spec = trigger.partition(":")
+        if kind == "time":
+            if self._parse_hhmm(spec) is None:
+                raise ValueError("Čas zadej jako time:7:00 (hodiny 0–23, minuty 0–59)")
+        elif kind == "interval":
+            if num(spec, 0) < 1:
+                raise ValueError("Interval zadej jako interval:60 (sekundy, nejméně 1)")
+        elif kind == "gpio":
+            pin, _, value = spec.partition(":")
+            if not pin.strip().isdigit() or value.upper() not in ("HIGH", "LOW", "1", "0"):
+                raise ValueError("Pin zadej jako gpio:22:HIGH nebo gpio:22:LOW")
+        elif kind != "event" or not spec:
+            raise ValueError("Neznámý spouštěč, použij time:, interval:, gpio: nebo event:")
+
+    def _log_once(self, key: str, name: str, exc: Exception | None) -> None:
+        """The loops run many times a second, so an error that lasts is logged only once."""
+        text = repr(exc) if exc else ""
+        if text and self._errors.get(key) != text:
+            self.log.error("%s: %s", name, exc)
+        self._errors[key] = text
+
     def _poll_loop(self) -> None:
-        interval = self._config.get("poll_interval", 0.5)
+        interval = num(self._config.get("poll_interval"), 0.5, lo=0.05)
         while not self._stop_event.is_set():
             now = time.time()
             lt = time.localtime(now)
@@ -237,21 +277,24 @@ class AutomationModule(BaseModule):
                         if self._parse_hhmm(rule.trigger[5:]) == cur_hm and fired_min != lt[:5]:
                             self._fire_rule(rule, {})
                     elif rule.trigger.startswith("interval:"):
-                        secs = float(rule.trigger[9:])
-                        if (now - rule.last_fired) >= secs:
+                        since = self._since.setdefault(rule.id, now)
+                        if since > now + 60:                # the clock went back
+                            self._since[rule.id] = now
+                        elif now - since >= num(rule.trigger[9:], 1e12, lo=1):
                             self._fire_rule(rule, {})
+                    self._log_once(rule.id, "", None)
                 except Exception as exc:
-                    self.log.error("Rule '%s' error: %s", rule.id, exc)
+                    self._log_once(rule.id, f"Rule '{rule.name}' error", exc)
             self._stop_event.wait(interval)
 
     def _check_gpio_rule(self, rule: Rule) -> None:
         parts = rule.trigger.split(":")
-        if len(parts) != 3: return
+        if len(parts) != 3 or not parts[1].strip().isdigit(): return
         pin      = int(parts[1])
         expected = 1 if parts[2].upper() in ("HIGH", "1") else 0
         current  = self.gpio_read(pin)
-        prev     = self._gpio_cache.get(pin)
-        self._gpio_cache[pin] = current
+        prev     = self._gpio_cache.get(rule.id, current)     # what is there from the start isn't a change
+        self._gpio_cache[rule.id] = current
         if current == expected and prev != expected:
             self._fire_rule(rule, {"pin": pin, "value": current})
 
@@ -273,8 +316,8 @@ class AutomationModule(BaseModule):
         """
         POLL = 0.05  # 50ms poll — sufficient for debounce, easier on Pi Zero CPU
         # Initialize state for each switch
-        for sw in self._switches.values():
-            self._press_state[sw.pin] = self._new_press_state(sw)
+        for sw in list(self._switches.values()):
+            self._press_state[sw.id] = self._new_press_state(sw)
 
         while not self._stop_event.is_set():
             now = time.time()
@@ -283,8 +326,9 @@ class AutomationModule(BaseModule):
                     continue
                 try:
                     self._process_switch(sw, now)
+                    self._log_once(sw.id, "", None)
                 except Exception as e:
-                    self.log.error("Switch '%s' error: %s", sw.name, e)
+                    self._log_once(sw.id, f"Switch '{sw.name}' error", e)
             self._stop_event.wait(POLL)
 
     def _new_press_state(self, sw: PinSwitch) -> dict:
@@ -304,7 +348,9 @@ class AutomationModule(BaseModule):
         }
 
     def _process_switch(self, sw: PinSwitch, now: float) -> None:
-        state = self._press_state[sw.pin]
+        state = self._press_state.get(sw.id)
+        if state is None:
+            state = self._press_state[sw.id] = self._new_press_state(sw)
         raw   = self.gpio_read(sw.pin)
         # Active-low when pull=up (pressed = 0), active-high when pull=down
         pressed = (raw == 0) if sw.pull == "up" else (raw == 1)
@@ -329,7 +375,7 @@ class AutomationModule(BaseModule):
         if not pressed and prev_pressed:
             state["held"] = False
             if sw.on_release:
-                self._exec_action(sw.on_release, {"switch": sw.name, "pin": sw.pin})
+                self._exec_action(sw.on_release, {"switch": sw.name, "pin": sw.pin}, f"{sw.id}:release")
 
         # Hold detection while button is held
         if state["held"] and not state["hold_fired"]:
@@ -341,7 +387,7 @@ class AutomationModule(BaseModule):
                     self.log.info("Switch '%s' HOLD", sw.name)
                     self._bus.emit("automation.switch_fired",
                                    {"switch": sw.name, "type": "hold"})
-                    self._exec_action(sw.on_hold, {"switch": sw.name, "pin": sw.pin, "type": "hold"})
+                    self._exec_action(sw.on_hold, {"switch": sw.name, "pin": sw.pin, "type": "hold"}, f"{sw.id}:hold")
 
         # Multi-press window expired → dispatch
         if (state["press_count"] > 0
@@ -357,12 +403,31 @@ class AutomationModule(BaseModule):
                            {"switch": sw.name, "type": type_name, "count": count})
             if action:
                 self._exec_action(action, {"switch": sw.name, "pin": sw.pin,
-                                           "type": type_name, "count": count})
+                                           "type": type_name, "count": count}, f"{sw.id}:{type_name}")
 
     # ── action executor ────────────────────────────────────────────────────────
 
-    def _exec_action(self, action: str, trigger_data: dict) -> None:
-        """Execute an action string."""
+    def _exec_action(self, action: str, trigger_data: dict, key: str = "") -> None:
+        """Execute an action string. Only pins and commands go off at once; the others can take a while
+        (Bluetooth, restart of a module) and must not hold up other rules and buttons. *key* names who runs it:
+        the same one doesn't start again until the last run is over."""
+        if action.startswith(("gpio:set:", "shell:")):
+            self._do_action(action, trigger_data)
+            return
+        key = key or action
+        if key in self._running:
+            self.log.info("Action '%s' is still running, not started again", action)
+            return
+        self._running.add(key)
+
+        def run():
+            try:
+                self._do_action(action, trigger_data)
+            finally:
+                self._running.discard(key)
+        threading.Thread(target=run, daemon=True, name="automation-action").start()
+
+    def _do_action(self, action: str, trigger_data: dict) -> None:
         try:
             if action.startswith("gpio:set:"):
                 _, _, pin_s, val_s = action.split(":")
@@ -400,20 +465,24 @@ class AutomationModule(BaseModule):
     # ── rule execution ────────────────────────────────────────────────────────
 
     def _fire_rule(self, rule: Rule, trigger_data: dict) -> None:
-        rule.last_fired = time.time()
+        rule.last_fired = self._since[rule.id] = time.time()
         rule.fire_count += 1
+        # only what is planned; and not the frequent ones, to spare the card
+        if rule.trigger.startswith("time:") or (rule.trigger.startswith("interval:") and num(rule.trigger[9:], 0) >= 300):
+            self._runs.set(rule.id, rule.last_fired)
         self.log.info("Rule '%s' fired (%s)", rule.name, rule.trigger)
         self._bus.emit("automation.rule_fired", {"rule_id": rule.id, "name": rule.name})
-        self._exec_action(rule.action, trigger_data)
+        self._exec_action(rule.action, trigger_data, rule.id)
 
     # ── public rule API ───────────────────────────────────────────────────────
 
     def add_rule(self, name: str, trigger: str, action: str) -> Rule:
-        rule = Rule(id=str(uuid.uuid4())[:8], name=name, trigger=trigger, action=action)
+        name, trigger, action = name.strip(), trigger.strip(), action.strip()
         if not name or not trigger or not action:
             raise ValueError("Vyplň název, trigger i akci")
-        if trigger.startswith("time:") and self._parse_hhmm(trigger[5:]) is None:
-            raise ValueError("Čas zadej jako time:7:00 (hodiny 0–23, minuty 0–59)")
+        self._check_trigger(trigger)
+        rule = Rule(id=str(uuid.uuid4())[:8], name=name, trigger=trigger, action=action)
+        self._since[rule.id] = time.time()
         self._rules[rule.id] = rule
         self._subscribe_event_rule(rule)
         self._persist_rules()
@@ -423,10 +492,16 @@ class AutomationModule(BaseModule):
         if rule_id not in self._rules:
             raise KeyError(f"Rule '{rule_id}' not found")
         del self._rules[rule_id]
+        self._gpio_cache.pop(rule_id, None)
+        self._runs.forget(rule_id)
         self._persist_rules()
 
     def toggle_rule(self, rule_id: str, enabled: bool) -> None:
-        self._rules[rule_id].enabled = bool(enabled)
+        rule = self._rules[rule_id]
+        if enabled and not rule.enabled:            # what happened while it was off doesn't count
+            self._gpio_cache.pop(rule_id, None)
+            self._since[rule_id] = time.time()
+        rule.enabled = bool(enabled)
         self._persist_rules()
 
     def list_rules(self) -> list[dict]:
@@ -452,12 +527,10 @@ class AutomationModule(BaseModule):
             on_triple=on_triple, on_hold=on_hold,
             hold_time_ms=hold_time_ms,
         )
-        self._switches[sw.id] = sw
         if HAS_GPIO:
-            pud = GPIO.PUD_UP if pull == "up" else GPIO.PUD_DOWN
-            self._safe_setup(pin, GPIO.IN, pull_up_down=pud)
-        # Add press state tracking
-        self._press_state[pin] = self._new_press_state(sw)
+            self._setup_switch(sw)
+        self._press_state[sw.id] = self._new_press_state(sw)
+        self._switches[sw.id] = sw          # the last step: the loop may take it from here
         self._persist_switches()
         self.log.info("Switch '%s' added (pin %d)", name, pin)
         return sw.to_dict()
@@ -466,7 +539,11 @@ class AutomationModule(BaseModule):
         if switch_id not in self._switches:
             raise KeyError(f"Switch '{switch_id}' not found")
         sw = self._switches.pop(switch_id)
-        self._press_state.pop(sw.pin, None)
+        self._press_state.pop(switch_id, None)
+        if HAS_GPIO:
+            for other in self._switches.values():       # the pin keeps the resistor of the one that stays
+                if other.pin == sw.pin:
+                    self._setup_switch(other)
         self._persist_switches()
 
     def toggle_switch(self, switch_id: str, enabled: bool) -> None:

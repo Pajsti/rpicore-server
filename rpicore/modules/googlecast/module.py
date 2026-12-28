@@ -135,9 +135,6 @@ class GooglecastModule(BaseModule):
             timeout = self._config.get("discovery_timeout", 10)
             self.log.info("Scanning for Cast devices (%ds)…", timeout)
 
-            # FIX: always stop old browser before creating a new one
-            self._stop_browser()
-
             # Try new API first (pychromecast ≥ 10)
             if hasattr(pychromecast, "CastBrowser"):
                 self._discover_new_api(pychromecast, timeout)
@@ -147,31 +144,25 @@ class GooglecastModule(BaseModule):
             self._discover_lock.release()
 
     def _discover_new_api(self, pychromecast, timeout: int) -> None:
-        """Use CastBrowser (pychromecast ≥ 10)."""
-        from zeroconf import Zeroconf
-        found: list = []
+        """Use CastBrowser (pychromecast ≥ 10). One browser runs until stop(): the connected devices look up
+        their address through it, so it must not be closed by the next scan."""
+        if self._browser is None:
+            from zeroconf import Zeroconf
 
-        class _Listener(pychromecast.discovery.AbstractCastListener):
-            def add_cast(self, uuid, service):
-                found.append((uuid, service))
-            def update_cast(self, uuid, service):
-                pass
-            def remove_cast(self, uuid, service, cast_info):
-                pass
+            class _Listener(pychromecast.discovery.AbstractCastListener):
+                def add_cast(self, uuid, service): pass
+                def update_cast(self, uuid, service): pass
+                def remove_cast(self, uuid, service, cast_info): pass
 
-        zconf = Zeroconf()
-        self._zconf = zconf
-        listener = _Listener()
-        browser = pychromecast.CastBrowser(listener, zconf)
-        self._browser = browser
-        browser.start_discovery()
-        self._stop_event.wait(timeout)
+            self._zconf = Zeroconf()
+            self._browser = pychromecast.CastBrowser(_Listener(), self._zconf)
+            self._browser.start_discovery()
+        browser, zconf = self._browser, self._zconf
+        if self._stop_event.wait(timeout):
+            return
 
-        for uuid, _service in found:
+        for cast_info in list(browser.devices.values()):
             try:
-                cast_info = browser.devices.get(uuid)
-                if cast_info is None:
-                    continue
                 name = cast_info.friendly_name
                 if name in self._cast_devices:
                     continue
@@ -183,6 +174,9 @@ class GooglecastModule(BaseModule):
                         cast_info, zeroconf_instance=zconf
                     )
                 cc.wait(timeout=5)
+                if self._stop_event.is_set():
+                    cc.disconnect()
+                    return
                 self._cast_devices[name] = cc
                 self.log.info(
                     "Found: %s (%s) @ %s",
@@ -195,15 +189,14 @@ class GooglecastModule(BaseModule):
                 })
             except Exception as e:
                 self.log.warning("Could not connect to device: %s", e)
-        # The browser must keep running: connected Chromecast objects resolve
-        # their host through it. It is stopped on the next scan or in stop().
 
     def _discover_old_api(self, pychromecast, timeout: int) -> None:
         """Use get_chromecasts() (pychromecast < 10)."""
         try:
             # Old API: get_chromecasts(timeout=N) returns (list, browser)
             chromecasts, browser = pychromecast.get_chromecasts(timeout=timeout)
-            self._browser = browser
+            if self._browser is None:
+                self._browser = browser
             for cc in chromecasts:
                 name = cc.cast_info.friendly_name
                 if name in self._cast_devices:
@@ -337,7 +330,7 @@ class GooglecastModule(BaseModule):
                 break
             time.sleep(0.5)
 
-        self.log.info("Casting %s → %s", url, device)
+        self.log.info("Casting %s → %s", url.partition("?")[0], device)       # the rest can hold a token
 
     def cast_camera_stream(self, device: str,
                            stream_url: str | None = None) -> None:
@@ -359,7 +352,11 @@ class GooglecastModule(BaseModule):
                 s.close()
             except Exception:
                 ip = "localhost"
-            stream_url = f"http://{ip}:8080/stream"
+            ask: dict = {"stream": None}
+            self._bus.emit("_core.camera_stream", ask)             # a running camera fills it in
+            if not (stream := ask.pop("stream")):
+                raise RuntimeError("Kamera neběží")
+            stream_url = f"http://{ip}:{stream[0]}/stream?token={stream[1]}"
 
         self.log.warning(
             "Casting MJPEG to Chromecast — native MJPEG is NOT supported by "

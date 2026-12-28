@@ -9,6 +9,7 @@ from enum import Enum
 from typing import Any
 import copy
 import logging
+import math
 
 
 def deep_merge(base: dict, override: dict) -> dict:
@@ -24,6 +25,15 @@ def deep_merge(base: dict, override: dict) -> dict:
         else:
             result[key] = copy.deepcopy(val)
     return result
+
+
+def num(value: Any, default: float, lo: float = -math.inf, hi: float = math.inf) -> float:
+    """A number from the settings; text that isn't one (a typo in config.yaml) means the default."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        v = math.nan
+    return min(max(v if math.isfinite(v) else float(default), lo), hi)
 
 
 class ModuleStatus(str, Enum):

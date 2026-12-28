@@ -33,13 +33,16 @@
   });
   keys.sort(function (a, b) { return b.length - a.length; });
   var esc = function (s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); };
-  var RE = keys.length ? new RegExp('(?<![\\p{L}\\p{N}])(' + keys.map(esc).join('|') + ')(?![\\p{L}\\p{N}])', 'giu') : null;
+  // Safari knows (?<!…) only since 16.4 and older ones wouldn't run this file at all, so phrases() looks at
+  // the character before by itself
+  var RE = keys.length ? new RegExp('(?:' + keys.map(esc).join('|') + ')(?![\\p{L}\\p{N}])', 'giu') : null;
+  var IN_WORD = /[\p{L}\p{N}]$/u;
   var PAT = [
     [/před (\d+) (s|min|h|d)\b/giu, '$1 $2 ago'],
-    [/(?<!\p{L})za (\d+) (s|min|h|d)\b/giu, 'in $1 $2'],
+    [/(^|[^\p{L}])za (\d+) (s|min|h|d)\b/giu, '$1in $2 $3'],
     [/Cyklus (\d+) z (\d+)/gu, 'Cycle $1 of $2'],
-    [/(?<!\p{L})[dD]en (\d+) z (\d+)/gu, 'day $1 of $2'],
-    [/(?<!\p{L})Den (\d+)(?!\p{L})/gu, 'Day $1'],
+    [/(^|[^\p{L}])[dD]en (\d+) z (\d+)/gu, '$1day $2 of $3'],
+    [/(^|[^\p{L}])Den (\d+)(?!\p{L})/gu, '$1Day $2'],
     [/(\d+) (skladeb|skladby|skladba|skl\.)(?!\p{L})/gu, function (m, n) { return n + (n === '1' ? ' track' : ' tracks'); }],
   ];
   function cap(srcTxt, t) {
@@ -48,6 +51,17 @@
     if (up && t[0] !== t[0].toUpperCase()) return t[0].toUpperCase() + t.slice(1);
     if (!up && t[0] !== t[0].toLowerCase() && (t.length < 2 || t[1] === t[1].toLowerCase())) return t[0].toLowerCase() + t.slice(1);
     return t;
+  }
+  function phrases(s) {
+    var out = '', at = 0, m, v;
+    RE.lastIndex = 0;
+    while ((m = RE.exec(s))) {
+      if (IN_WORD.test(s.slice(0, m.index).slice(-2))) { RE.lastIndex = m.index + (s.codePointAt(m.index) > 65535 ? 2 : 1); continue; }
+      v = map.get(m[0].toLowerCase());
+      out += s.slice(at, m.index) + (v === undefined ? m[0] : cap(m[0], v));
+      at = RE.lastIndex;
+    }
+    return out + s.slice(at);
   }
   var cache = new Map();
   function TR(s) {
@@ -59,7 +73,7 @@
     else {
       out = core;
       PAT.forEach(function (p) { out = out.replace(p[0], p[1]); });
-      if (RE) out = out.replace(RE, function (m) { var v = map.get(m.toLowerCase()); return v === undefined ? m : cap(m, v); });
+      if (RE) out = phrases(out);
     }
     out = lead + out + trail;
     if (cache.size < 6000) cache.set(s, out);

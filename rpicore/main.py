@@ -91,7 +91,7 @@ def main() -> None:
     setup_logging(verbose="--verbose" in sys.argv or "-v" in sys.argv)
     ctx = _build_context()
     manager = ctx["manager"]
-    manager.autostart()
+    manager.autostart(skip=("webui",) if "--no-web" in sys.argv else ())
 
     install_shutdown(manager)
 
