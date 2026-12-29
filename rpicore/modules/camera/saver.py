@@ -55,8 +55,8 @@ class Segments:
     """Continuous recording of pictures with the date and time in them. The ffmpeg that reads the camera
     can't write them, so there is a second one; it encodes nothing, it only puts them into files."""
 
-    def __init__(self, log, pattern: str, seconds: int) -> None:
-        self._log = log
+    def __init__(self, log, pattern: str, seconds: int, finish=lambda jpeg, taken: jpeg) -> None:
+        self._log, self._finish = log, finish                   # *finish* puts the date and time in a picture
         self._cmd = ["ffmpeg", "-loglevel", "error", "-f", "mjpeg", "-use_wallclock_as_timestamps", "1", "-i", "pipe:0",
                      "-c", "copy", "-f", "segment", "-segment_time", str(seconds), "-reset_timestamps", "1",
                      "-strftime", "1", pattern]
@@ -67,12 +67,12 @@ class Segments:
 
     def feed(self, jpeg: bytes) -> None:
         with contextlib.suppress(queue.Full):
-            self._todo.put_nowait(jpeg)
+            self._todo.put_nowait((jpeg, time.monotonic()))
 
     def close(self) -> None:
         self._closed.set()
         with contextlib.suppress(queue.Full):
-            self._todo.put_nowait(b"")                          # wakes the thread up
+            self._todo.put_nowait(None)                         # wakes the thread up
 
     def _run(self) -> None:
         while not self._closed.is_set():
@@ -85,8 +85,8 @@ class Segments:
     def _session(self) -> None:
         proc = subprocess.Popen(self._cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         try:
-            while jpeg := self._todo.get():
-                proc.stdin.write(jpeg)
+            while picture := self._todo.get():
+                proc.stdin.write(self._finish(*picture))
                 proc.stdin.flush()                              # its time in the file is the time it arrives
         except OSError:
             pass                                                # ffmpeg gave up, it says why
@@ -104,8 +104,8 @@ class LowStream:
     """The live picture in lower quality; one ffmpeg for everybody who watches it.
     Offers the same three attributes as the camera, so the stream handler can read from either."""
 
-    def __init__(self, log) -> None:
-        self._log = log
+    def __init__(self, log, finish=lambda jpeg: jpeg) -> None:
+        self._log, self._finish = log, finish
         self._new_frame = threading.Condition()
         self._latest_jpeg: bytes | None = None
         self._frame_seq = 0
@@ -171,7 +171,7 @@ class LowStream:
                         return
                     frame, self._todo = self._todo, None
                 if frame:
-                    proc.stdin.write(frame)
+                    proc.stdin.write(self._finish(frame))
                     proc.stdin.flush()
         except OSError:
             pass                                 # ffmpeg ended; _run starts it again

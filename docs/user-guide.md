@@ -92,8 +92,8 @@ card instead. On a narrow screen (one column) nothing is shortened.
 - **Obraz** (full width): autofocus or manual focus, auto or manual exposure, brightness, contrast and
   mains frequency (50 Hz in Europe – prevents flicker under LED/fluorescent light). Changes apply to
   the camera immediately, already while dragging a slider, and again every time it starts. **Výchozí** resets them.
-  **Datum a čas v obraze** puts the date and time in a strip at the bottom of the picture itself: in the live
-  picture, snapshots, clips and recordings. It covers the bottom 5 %; motion detection still sees what is under it.
+  **Datum a čas v obraze** puts the date and time in a small label at the bottom left of the picture itself: in the
+  live picture, snapshots, clips and recordings. Motion detection still sees what is under it.
 - **Soubory**: recordings and snapshots, with download and delete.
 - **Nastavení kamery**: device, stream port, resolution, recording and preview frame rate, segment
   length, auto-delete after N days, folders, continuous recording.
@@ -111,11 +111,15 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
   Connect and its engine, MPD, Google Cast receiver.
 
 ### Chytrá domácnost, Automatizace, Google Cast
-- **Automatizace**: GPIO pins, IF → THEN rules (triggers such as `time:7:10` or
-  `event:fishfeeder.started`, actions such as `camera:clip:140`) and physical **pin switches** with
-  single / double / triple press and hold actions. More rules and switches can use the same pin; switches
-  on one pin must be wired the same way. The pin of the feeder's relay is refused here.
-  A rule planned by time or interval doesn't run again just because RPIcore restarted.
+- **Automatizace**: GPIO pins, IF → THEN rules and physical **pin switches** with single / double / triple
+  press and hold actions. More rules and switches can use the same pin; switches on one pin must be wired
+  the same way. The pin of the feeder's relay is refused here.
+  - A rule can have several conditions (**Přidat podmínku**) and several actions (**Přidat akci**), which run one
+    after another. Choose if all conditions have to hold, or one is enough. Example: `event:camera.motion` +
+    `between:22:00-6:00` → `camera:clip:60` saves a clip only when something moves at night.
+  - Commands don't have to be remembered: start typing (`pohyb`, `klip`…) and pick from the list under the
+    field, or open the whole list with ▼. Replace the marked example value with yours.
+  - Tap a rule to edit it. A rule planned by time or interval doesn't run again just because RPIcore restarted.
 - **Chytrá domácnost**: Home Assistant, MQTT and rules on the values of sensors and entities. The action of a rule
   runs once when the condition starts to hold, and again only after it has stopped holding.
 - **Google Cast**: find Cast devices and send a URL, the camera or radio to them.

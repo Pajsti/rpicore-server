@@ -139,14 +139,14 @@ class AuthTest(unittest.TestCase):
         # accounts, mounting, publishing a port or cutting off Tailscale through /api/call.
         call = self.as_role("modules")
         for name in ("dev.run_shell dev.run_script dev.start_process dev.set_http_root "
-                     "automation.add_rule automation.toggle_rule automation.add_switch automation.toggle_switch "
+                     "automation.add_rule automation.update_rule automation.toggle_rule automation.add_switch automation.toggle_switch "
                      "smarthome.add_rule utility.add_job utility.remove_job utility.toggle_job "
                      "storage.add_smb_user storage.mount storage.apply_smb storage.add_share "
                      "tunnel.quick_tunnel tunnel.add_route tunnel.cf_create tailscale.disconnect "
                      "network.generate_vpn_peer network.pihole_set_upstream media.set_soloist_key "
                      "smarthome.get_config unknown.method utility.brand_new_method").split():
             self.assertEqual(call(*name.split(".")), 403, f"{name} must need more than modules")
-        for name in ("utility.list_jobs automation.list_rules automation.gpio_write storage.list_mounts "
+        for name in ("utility.list_jobs automation.list_rules automation.rule_commands automation.gpio_write storage.list_mounts "
                      "smarthome.ha_toggle network.pihole_status tunnel.get_status_info media.play").split():
             self.assertNotEqual(call(*name.split(".")), 403, f"{name} should stay allowed for modules")
         self.assertEqual(call(["dev"], {"a": 1}), 403)                   # wrong types fail closed too

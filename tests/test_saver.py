@@ -89,7 +89,8 @@ class SaverTest(unittest.TestCase):
 
     def test_live_stream(self):
         cam = SimpleNamespace(_stream_token="t", _mode="away", _config={"preview_fps": 15}, _stop_event=threading.Event(),
-                              _new_frame=threading.Condition(), _frame_seq=0, _latest_jpeg=self.jpegs[0], _low=saver.LowStream(LOG), wait_picture=lambda t: True)
+                              _new_frame=threading.Condition(), _frame_seq=0, _latest_jpeg=self.jpegs[0], _low=saver.LowStream(LOG), wait_picture=lambda t: True,
+                              _last_frame_time=1.0, _stamped=lambda jpeg, taken: jpeg)
         srv = C._ThreadHTTP(("127.0.0.1", 0), type("H", (C._Handler,), {"cam": cam}))
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close); self.addCleanup(srv.shutdown); self.addCleanup(cam._stop_event.set)

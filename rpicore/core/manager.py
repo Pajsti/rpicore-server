@@ -9,6 +9,7 @@ from __future__ import annotations
 import threading
 
 import importlib
+import inspect
 import logging
 import pkgutil
 from pathlib import Path
@@ -24,6 +25,14 @@ log = logging.getLogger("rpicore.manager")
 
 _MODULES_PKG = "rpicore.modules"
 _MODULES_DIR = Path(__file__).resolve().parents[1] / "modules"
+
+
+def _takes(method, args: list) -> bool:
+    try:
+        inspect.signature(method).bind(None, *args)         # None = self
+        return True
+    except TypeError:
+        return False
 
 
 def _discover_module_class(pkg_name: str) -> type[BaseModule] | None:
@@ -57,6 +66,7 @@ class ModuleManager:
         self._bus.on("_core.call_module",        self._on_call_module)
         self._bus.on("_core.check_call",         self._on_check_call)
         self._bus.on("_core.get_setting",        self._on_get_setting)
+        self._bus.on("_core.get_loaded",         self._on_get_loaded)
 
     def _on_call_module(self, data: dict) -> None:
         """Handle `module:<name>:<method>` actions (automation rules, switches)."""
@@ -76,12 +86,18 @@ class ModuleManager:
             log.error("call_module %s.%s failed: %s", name, method, exc)
 
     def _on_check_call(self, data: dict) -> None:
-        """Could `module:<name>:<method>` ever work? data["ok"] says so; used before a rule is saved."""
-        name, method = data.get("module", ""), data.get("method", "")
+        """Could `module:<name>:<method>` ever work? data["ok"] says so, data["fits"] if it takes data["args"];
+        used before a rule is saved."""
+        name, method, args = data.get("module", ""), data.get("method", ""), data.get("args") or []
         inst = self._loaded.get(name)
         cls = type(inst) if inst else _discover_module_class(name) if name in self.available_modules() else None
-        data["ok"] = cls is not None and (method in ("start", "stop", "restart", "enable", "disable")
-                                          or not method.startswith("_") and callable(getattr(cls, method, None)))
+        own = method in ("start", "stop", "restart", "enable", "disable")
+        fn = getattr(cls, method, None) if cls and not own and not method.startswith("_") else None
+        data["ok"] = cls is not None and (own or callable(fn))
+        data["fits"] = not args if own else callable(fn) and _takes(fn, args)
+
+    def _on_get_loaded(self, data: dict) -> None:
+        data["loaded"] = set(self._loaded)
 
     def _on_get_setting(self, data: dict) -> None:
         name = data.get("module", "")

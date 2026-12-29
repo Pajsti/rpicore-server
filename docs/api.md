@@ -60,7 +60,12 @@ Frequently used methods:
 | `utility` | `get_climate`, `get_climate_history`, `get_stats`, `get_history`, `get_throttle_advice`, `list_jobs`, `add_job` |
 | `storage` | `list_shares`, `add_share`, `list_smb_users`, `add_smb_user`, `scan_usb_drives`, `mount_drive` |
 | `network` | `pihole_status`, `pihole_enable`, `pihole_disable`, `pihole_gravity_update`, `generate_vpn_peer` |
-| `automation` | `list_rules`, `add_rule`, `toggle_rule`, `list_switches`, `gpio_read`, `gpio_write` |
+| `automation` | `list_rules`, `add_rule(name, trigger, action, match)`, `update_rule(id, name, trigger, action, match)`, `remove_rule`, `toggle_rule`, `rule_commands`, `list_switches`, `gpio_read`, `gpio_write` |
+
+`trigger` and `action` of an automation rule are one text or a list of texts. With `match="all"` (the default) every
+condition has to hold, `"any"` = one is enough; the actions run one after another. `rule_commands` returns what a rule
+editor can offer: `{"conditions": [{"group", "cmd", "name", …}], "actions": […]}`. A part of `cmd` in braces
+(`time:{7:00}`) is an example to replace.
 
 ## Modules and server
 

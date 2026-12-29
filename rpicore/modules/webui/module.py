@@ -327,7 +327,7 @@ _CALL_PERMS = {
                        "get_throttle_advice list_jobs get_status_info",
         },
         "automation": {
-            "modules": "gpio_read gpio_write list_rules list_switches get_status_info",
+            "modules": "gpio_read gpio_write list_rules rule_commands list_switches get_status_info",
         },
         "smarthome": {
             "modules": "ha_get_state ha_get_all_states ha_set_state ha_call_service ha_toggle ha_turn_on "

@@ -41,7 +41,7 @@ import socket
 import subprocess
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
@@ -176,7 +176,9 @@ class _Handler(BaseHTTPRequestHandler):
                         # after 5 s without one the last frame is repeated as a keep-alive
                         with src._new_frame:
                             src._new_frame.wait_for(lambda: src._frame_seq != seq, timeout=5)
-                            frame, seq = src._latest_jpeg, src._frame_seq
+                            frame, seq, taken = src._latest_jpeg, src._frame_seq, self.cam._last_frame_time
+                        if frame and not low:
+                            frame = self.cam._stamped(frame, taken)
                         # a bit under the period, so a camera running at exactly preview_fps isn't halved
                         due = time.monotonic() + delay * 0.8
                         if frame:
@@ -189,7 +191,7 @@ class _Handler(BaseHTTPRequestHandler):
                 pass
 
         elif p == "/snapshot":
-            data = self.cam._latest_jpeg
+            data = self.cam._picture()
             if data and self.cam.wait_picture(0):
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
@@ -249,6 +251,8 @@ class CameraModule(BaseModule):
         self._proc_lock                     = threading.Lock()
         self._latest_jpeg: bytes | None     = None
         self._stamp                         = Stamp()
+        self._stamp_lock                    = threading.Lock()
+        self._stamp_last: tuple             = (None, b"")           # the last frame and the same one with the time
         self._last_frame_time: float | None = None
         self._waiting_since: float          = time.monotonic()      # for the first picture
         self._ffmpeg_proc                   = None
@@ -265,7 +269,7 @@ class CameraModule(BaseModule):
         self._motion_count: int             = 0
         self._motion_mute_until: float      = 0.0    # after changing the image controls
         self._zones: ZoneDetector | None    = None
-        self._low                           = LowStream(self.log)
+        self._low                           = LowStream(self.log, self._stamped)
         self._ctl_lock                      = threading.Lock()
         self._ctl_ranges: dict              = {}     # controls the camera has (name -> min/max)
         self._ring: collections.deque       = collections.deque()   # (t, jpeg)
@@ -357,6 +361,8 @@ class CameraModule(BaseModule):
             self._last_frame_time = None
             self._frame_seq += 1
             self._new_frame.notify_all()     # ends running streams
+        with self._stamp_lock:
+            self._stamp_last = None, b""
         self._ring.clear()
         self._aring.clear()
 
@@ -440,16 +446,31 @@ class CameraModule(BaseModule):
         made by preview_transcode isn't worth recording, so then it stays without the date and time."""
         return bool(self._config.get("timestamp") and not self._config.get("preview_transcode"))
 
-    def _stamped(self, frame: bytes) -> bytes:
+    def _stamped(self, frame: bytes, taken: float | None = None) -> bytes:
+        """The frame with the date and time when it was *taken* (monotonic, None = now), if that's switched on.
+        It takes a few ms on a Pi Zero, so only frames that somebody watches or that are saved go through here."""
         if not self._config.get("timestamp"):
             return frame
-        return self._stamp.apply(frame, f"{datetime.now():%d.%m.%Y %H:%M:%S}")
+        with self._stamp_lock:
+            if self._stamp_last[0] is not frame:        # more people can watch the same one
+                at = datetime.now() - timedelta(seconds=time.monotonic() - taken if taken else 0)
+                self._stamp_last = frame, self._stamp.apply(frame, f"{at:%d.%m.%Y %H:%M:%S}")
+            return self._stamp_last[1]
+
+    def _picture(self) -> bytes | None:
+        """The last frame the way people see it."""
+        with self._lock:
+            frame, taken = self._latest_jpeg, self._last_frame_time
+        return self._stamped(frame, taken) if frame else None
 
     def _on_config_change(self, changed: dict) -> None:
         if "intercom" in changed:
             self._intercom.stop("Reproduktor se změnil, zkus to znovu")
-        if "timestamp" in changed and (self._config.get("record", True) or self._config.get("preview_transcode")):
-            self._kill_ffmpeg()         # the capture starts again with another command
+        if "timestamp" in changed:
+            if self._config.get("record", True) or self._config.get("preview_transcode"):
+                self._kill_ffmpeg()     # the capture starts again with another command
+            else:
+                self._picture()         # says at once if this camera's frames can have it
 
     # ── image controls (V4L2) ──────────────────────────────────────────────────
 
@@ -554,7 +575,7 @@ class CameraModule(BaseModule):
         if rec_path:
             self.log.info("Recording → %s", rec_path)
             if self._records_stamped():
-                segments = Segments(self.log, rec_path, self._segment_s())
+                segments = Segments(self.log, rec_path, self._segment_s(), self._stamped)
 
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         with self._proc_lock:
@@ -612,9 +633,8 @@ class CameraModule(BaseModule):
                     break
                 frame = buf[s:e+2]
                 buf = buf[e+2:]
-                picture = self._stamped(frame)
                 with self._lock:
-                    self._latest_jpeg = picture
+                    self._latest_jpeg = frame
                     self._last_frame_time = time.monotonic()
                     self._frame_seq += 1
                     self._new_frame.notify_all()
@@ -625,11 +645,11 @@ class CameraModule(BaseModule):
                     # auto exposure settles in the first seconds – not motion
                     self._motion_mute_until = time.monotonic() + 3
                     self.log.info("First frame ✓ (%d bytes)", len(frame))
-                self._clip_feed(picture)
-                self._low.feed(picture)
+                    self._stamped(frame)           # says if this camera's frames can have the date and time
+                self._clip_feed(frame)
+                self._low.feed(frame)
                 if segments:
-                    segments.feed(picture)
-                # motion detection on every frame, without the date and time: changing digits aren't motion
+                    segments.feed(frame)
                 self._check_motion(frame, before)
                 before = frame
                 last = time.monotonic()
@@ -769,8 +789,7 @@ class CameraModule(BaseModule):
                 self._clip_until = min(limit, max(self._clip_until, now + post))
                 return self._clip_path
             ring = list(self._ring)
-            pre = [f for _, f in ring]
-            if not pre or now - ring[-1][0] > STALE_S:
+            if not ring or now - ring[-1][0] > STALE_S:
                 raise RuntimeError(_NO_PICTURE)
             rec_dir = Path(self._config.get("record_dir", "~/recordings")).expanduser()
             rec_dir.mkdir(parents=True, exist_ok=True)
@@ -790,12 +809,12 @@ class CameraModule(BaseModule):
             self._clip_path = str(path)
             self._clip_audio = ([ch for t, ch in list(self._aring) if t >= ring[0][0]]
                                 if self._audio_running() else None)
-        threading.Thread(target=self._clip_worker, args=(pre, path, fps, reason),
+        threading.Thread(target=self._clip_worker, args=(ring, path, fps, reason),
                          daemon=True, name="camera-clip").start()
         self.log.info("Clip started (%s) → %s", reason, path)
         return str(path)
 
-    def _clip_worker(self, pre: list, path: Path, fps: float, reason: str) -> None:
+    def _clip_worker(self, ring: list, path: Path, fps: float, reason: str) -> None:
         tmp = path.with_name("." + path.name)          # hidden until finished
         try:
             proc = subprocess.Popen(
@@ -811,8 +830,8 @@ class CameraModule(BaseModule):
         t_first = self._clip_started            # capture time of the first (pre-buffered) frame
         t_last = t_first
         try:
-            for f in pre:
-                proc.stdin.write(f); frames += 1
+            for t, f in ring:
+                proc.stdin.write(self._stamped(f, t)); frames += 1
             # Frames carry their capture time: writing the pre-buffer to the SD
             # card can lag seconds behind, so the end is decided per frame, not
             # by the wall clock — otherwise the queued "after" part would be lost.
@@ -829,7 +848,7 @@ class CameraModule(BaseModule):
                     until = self._clip_until
                 if t > until:
                     break
-                proc.stdin.write(f); frames += 1; t_last = t
+                proc.stdin.write(self._stamped(f, t)); frames += 1; t_last = t
         except (BrokenPipeError, OSError) as exc:
             self.log.warning("Clip writer: %s", exc)
         finally:
@@ -1147,8 +1166,7 @@ class CameraModule(BaseModule):
         delay = 1 / fps
         try:
             while not self._manual_rec_stop.is_set() and proc.poll() is None:
-                with self._lock:
-                    frame = self._latest_jpeg
+                frame = self._picture()
                 if frame:
                     proc.stdin.write(frame)
                 self._manual_rec_stop.wait(delay)
@@ -1207,7 +1225,7 @@ class CameraModule(BaseModule):
 
     def take_snapshot(self, path: str | None = None) -> str:
         """Save current frame as JPEG to snapshot_dir."""
-        data = self._latest_jpeg
+        data = self._picture()
         if not data or not self.wait_picture():
             raise RuntimeError(_NO_PICTURE)
         snap_dir = Path(self._config.get("snapshot_dir", "~/snapshots")).expanduser()

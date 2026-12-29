@@ -184,6 +184,18 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent);width:18px;hei
 .note+.tg,.fg+.tg,.f+.tg{margin-top:12px}.tg+.fg{margin-top:6px}.fg+.fg,.note+.fg{margin-top:12px}
 .tg-t{flex:1;min-width:0}.tg-t b{display:block;font-size:14px;font-weight:600}.tg-t span{font-size:12px;color:var(--muted)}
 .switch{position:relative;width:46px;height:28px;flex-shrink:0;cursor:pointer}
+.cmd+.cmd{margin-top:8px}.cmd-r{display:flex;gap:6px;align-items:center}.cmd-in{position:relative;flex:1;min-width:0}
+.cmd-in input{font-family:var(--mono)!important;padding-right:42px!important;text-overflow:ellipsis}@media (min-width:641px){.cmd-in input{font-size:14px!important}}
+.cmd-in button{position:absolute;right:0;top:0;bottom:0;width:42px;display:grid;place-items:center;border:0;background:none;color:var(--muted);cursor:pointer}
+.cmd-in button:hover{color:var(--text)}
+.cmd-h{font-size:13px;color:var(--muted);padding:3px 2px 0;line-height:1.4;overflow-wrap:anywhere}.cmd-h:not(:has(span:not(:empty))){display:none}
+.cmd-l{margin-top:6px;max-height:292px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line2);border-radius:var(--r-sm);background:var(--card);box-shadow:var(--shadow);padding:4px}
+.cmd-g{padding:9px 10px 3px;font-size:12px;font-weight:600;color:var(--muted)}
+.cmd-o{display:flex;gap:4px 12px;flex-wrap:wrap;justify-content:space-between;align-items:baseline;width:100%;padding:8px 10px;border:0;border-radius:7px;background:none;color:var(--text);font:14px/1.35 var(--font);text-align:left;cursor:pointer}
+.cmd-o code{font:12px var(--mono);color:var(--muted);overflow-wrap:anywhere}.cmd-o:hover,.cmd-o.cur{background:var(--accent-soft)}
+.cmd-t{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:44px;margin-top:6px}.cmd-t select{width:auto}
+.cmd:only-child .cmd-r>.btn{display:none}.cmd-c:not(:has(#rule-t>.cmd+.cmd)) #rule-m{display:none}
+.cmd-c{grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:4px 24px}.cmd-c .cmd+.cmd{margin-top:8px}.cmd-c>div>.btn{margin-top:10px}
 .switch input{position:absolute;opacity:0;width:0;height:0}
 .switch span{position:absolute;inset:0;background:var(--line2);border-radius:99px;transition:.2s}
 .switch span::before{content:"";position:absolute;width:22px;height:22px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
@@ -530,6 +542,7 @@ const ICONS={
   sliders:'<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
   users:'<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
   menu:'<line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/>',
+  edit:'<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   x:'<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
   logout:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
   sun:'<circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>',
@@ -1333,7 +1346,7 @@ function camCtlCard(ctl,ts){
     ${has('contrast')?rng('contrast','Kontrast','',c.contrast??128,false):''}
     </div></div>
     ${has('power_line')?`<div class="fg ctl-pl" style="margin-top:10px">${fld('Frekvence sítě',sel('ctl-pl',[['50','50 Hz (Evropa)'],['60','60 Hz'],['0','Vypnuto']],String(c.power_line??50)).replace('<select ',`<select onchange="camCtl('power_line',+this.value)" `),'Proti blikání pod zářivkami / LED.')}</div>`:''}
-    ${ts?tg('cam-ts',ts.on,'Datum a čas v obraze','Proužek dole přímo v obraze, takže je i ve snímcích a záznamech. Zakryje spodních 5 % obrazu.','camStamp(this)')+`<div id="cam-ts-n">${camStampNote(ts)}</div>`:''}
+    ${ts?tg('cam-ts',ts.on,'Datum a čas v obraze','Štítek vlevo dole přímo v obraze, takže je i ve snímcích a záznamech.','camStamp(this)')+`<div id="cam-ts-n">${camStampNote(ts)}</div>`:''}
     <div class="btns"><button class="btn" onclick="camCtlReset(this)">${icon('refresh')}Výchozí</button></div>`);
 }
 const camStampNote=ts=>ts.on&&ts.supported===false?`<div class="note small">${icon('alert')} Do obrazu téhle kamery se datum a čas vložit nedá.</div>`:'';
@@ -2250,10 +2263,12 @@ PAGES.automation=async el=>{
   const cfg=await API.cfg('automation');const gpio=cfg.gpio||{};
   let rules=cfg.rules||[],sws=cfg.pin_switches||[];
   if(isRunning('automation')){
-    const [a,b]=await Promise.all([API.call('automation','list_rules'),API.call('automation','list_switches')]);
+    const [a,b,c]=await Promise.all([API.call('automation','list_rules'),API.call('automation','list_switches'),API.call('automation','rule_commands')]);
+    if(c.ok)CMDS=c.result;
     if(a.ok)rules=a.result||[];if(b.ok)sws=b.result||[];
   }
   const run_=isRunning('automation');
+  RULES=rules=rules.map(r=>({...r,triggers:r.triggers||[r.trigger],actions:r.actions||[r.action]}));
   el.innerHTML=modHeader('automation')+`<div class="stack"><div class="grid">
     ${card('GPIO piny','cpu',`<div class="fg">${fld('Výstupy (BCM, čárkou)',inp('gpio-out',(gpio.outputs||[]).join(', '),'placeholder="18, 23"'))}${fld('Vstupy (BCM)',inp('gpio-in',(gpio.inputs||[]).join(', '),'placeholder="22"'))}</div>
       <div class="note small" style="margin-top:10px">Nepoužívej GPIO, který má krmítko (výchozí 17).</div>
@@ -2262,24 +2277,22 @@ PAGES.automation=async el=>{
       <button class="btn ok" onclick="gpioW(true)">HIGH</button><button class="btn danger" onclick="gpioW(false)">LOW</button><button class="btn" onclick="gpioR()">Číst</button><b id="gpio-rv" class="mono"></b></div>
       ${run_?'':'<div class="note small" style="margin-top:10px">Test vyžaduje běžící modul.</div>'}`)}
   </div>
-  ${card('Pravidla (KDYŽ → PAK)','zap',`${listOr(rules.map(r=>li('zap',raw(r.name)+` <span class="badge ${r.enabled?'ok':''}" data-onoff>${r.enabled?'zap.':'vyp.'}</span>`,`<span class="mono" translate="no">${esc(r.trigger)} → ${esc(r.action)}</span>${r.fire_count?` · ${r.fire_count}×`:''}`,
-      `<label class="switch" title="Zapnout/vypnout"><input type="checkbox" ${r.enabled?'checked':''} onchange="keep(this,run('automation','toggle_rule',[${ja(r.id)},this.checked]))" ${run_?'':'disabled'}><span></span></label>${btnI('trash',`removeRule(${ja(r.id)},${ja(r.name)})`,'Smazat')}`)),'Žádná pravidla')}
+  ${card('Pravidla (KDYŽ → PAK)','zap',`${listOr(rules.map((r,n)=>li('zap',raw(r.name)+` <span class="badge ${r.enabled?'ok':''}" data-onoff>${r.enabled?'zap.':'vyp.'}</span>`,`<span translate="no">${ruleText(r)}</span>${r.fire_count?` · ${r.fire_count}×`:''}`,
+      `<label class="switch" title="Zapnout/vypnout"><input type="checkbox" ${r.enabled?'checked':''} onchange="keep(this,run('automation','toggle_rule',[${ja(r.id)},this.checked]))" ${run_?'':'disabled'}><span></span></label>${run_?btnI('edit',`ruleForm(RULES[${n}])`,'Upravit'):''}${btnI('trash',`removeRule(${ja(r.id)},${ja(r.name)})`,'Smazat')}`)),'Žádná pravidla')}
     <div class="sep"></div>
-    <div class="note small">Spouštěče: <code>time:7:30</code> <code>interval:60</code> <code>gpio:22:HIGH</code> <code>event:camera.motion</code> <code>event:fishfeeder.started</code> <code>event:fishfeeder.fed</code><br>
-    Akce: <code>gpio:set:18:HIGH</code> <code>module:fishfeeder:feed_now</code> <code>module:camera:start</code> <code>camera:away</code> <code>camera:home</code> <code>camera:toggle</code> <code>camera:clip</code> <code>camera:clip:60</code> <code>event:emit:x</code> <code>shell:uptime</code></div>
-    <div class="row" style="margin-top:10px"><span class="small muted">Předvolby:</span>
-      <button class="btn sm" onclick="rulePreset('Klip při krmení','event:fishfeeder.started','camera:clip:60')">${icon('video')}Klip při krmení</button>
-      <button class="btn sm" onclick="rulePreset('Krmení v 7:00','time:7:00','module:fishfeeder:feed_now')">${icon('fish')}Krmení v čas</button>
-      <button class="btn sm" onclick="rulePreset('Kamera Pryč v 7:00','time:7:00','camera:away')">${icon('camera')}Kamera Pryč v čas</button>
-      <button class="btn sm" onclick="rulePreset('Kamera Doma v 7:15','time:7:15','camera:home')">${icon('home')}Kamera Doma v čas</button></div>
-    <div class="fg" style="margin-top:12px">${fld('Název',inp('rule-n'))}${fld('Spouštěč',inp('rule-t','','placeholder="time:7:30"'))}${fld('Akce',inp('rule-a','','placeholder="gpio:set:18:HIGH"'))}</div>
-    <div class="btns"><button class="btn pri" onclick="addRule(this)" ${run_?'':'disabled'}>${icon('plus')}Přidat pravidlo</button></div>`)}
-  ${card('Fyzická tlačítka','grid',`${listOr(sws.map(s=>li('grid',raw(s.name)+` <span class="badge plain">GPIO ${esc(s.pin)}</span>`,[['1×',s.on_single],['2×',s.on_double],['3×',s.on_triple],['držet',s.on_hold]].map(([k,a])=>`${k}: ${a?raw(a):'—'}`).join(' · '),
+    <div class="row"><span class="small muted">Předvolby:</span>
+      <button class="btn sm" onclick="rulePreset('Klip při krmení',['event:fishfeeder.started'],['camera:clip:60'])">${icon('video')}Klip při krmení</button>
+      <button class="btn sm" onclick="rulePreset('Klip při pohybu v noci',['event:camera.motion','between:22:00-6:00'],['camera:clip:60'])">${icon('eye')}Klip při pohybu v noci</button>
+      <button class="btn sm" onclick="rulePreset('Krmení v 7:00',['time:7:00'],['module:fishfeeder:feed_now'])">${icon('fish')}Krmení v čas</button>
+      <button class="btn sm" onclick="rulePreset('Kamera Pryč v 7:00',['time:7:00','day:mon-fri'],['camera:away'])">${icon('camera')}Kamera Pryč v čas</button>
+      <button class="btn sm" onclick="rulePreset('Kamera Doma v 7:15',['time:7:15'],['camera:home'])">${icon('home')}Kamera Doma v čas</button></div>
+    <div id="rule-form" style="margin-top:14px">${ruleHtml()}</div>`)}
+  ${card('Fyzická tlačítka','grid',`${listOr(sws.map(s=>li('grid',raw(s.name)+` <span class="badge plain">GPIO ${esc(s.pin)}</span>`,[['1×',s.on_single],['2×',s.on_double],['3×',s.on_triple],['držet',s.on_hold]].map(([k,a])=>`${k}: ${a?`<span translate="no">${cmdText('actions',a)}</span>`:'—'}`).join(' · '),
       `<label class="switch"><input type="checkbox" ${s.enabled?'checked':''} onchange="keep(this,run('automation','toggle_switch',[${ja(s.id)},this.checked]))" ${run_?'':'disabled'}><span></span></label>${btnI('trash',`removeSwitch(${ja(s.id)},${ja(s.name)})`,'Smazat')}`)),'Žádná tlačítka')}
     <div class="sep"></div>
     <div class="fg">${fld('Název',inp('sw-name','','placeholder="Tlačítko u dveří"'))}${fld('GPIO (BCM)',inp('sw-pin','','type="number" min="0" max="27" inputmode="numeric"'))}
       ${fld('Zapojení',sel('sw-pull',[['up','Pull-up (tlačítko na GND)'],['down','Pull-down (na 3,3 V)']],'up'))}${fld('Podržení (ms)',inp('sw-hold-t',1000,'type="number" inputmode="numeric"'))}
-      ${fld('1× stisk',inp('sw-single','','placeholder="module:fishfeeder:feed_now"'))}${fld('2× stisk',inp('sw-double','','placeholder="camera:toggle"'))}${fld('3× stisk',inp('sw-triple'))}${fld('Podržení',inp('sw-hold','','placeholder="shell:systemctl reboot"'))}</div>
+      </div><div class="fg">${[['sw-single','1× stisk'],['sw-double','2× stisk'],['sw-triple','3× stisk'],['sw-hold','Podržení']].map(([id,t])=>fld(t,cmdField('actions','',id))).join('')}</div>
     <div class="btns"><button class="btn pri" onclick="addSwitch(this)" ${run_?'':'disabled'}>${icon('plus')}Přidat tlačítko</button></div>`)}
   </div>`;
 };
@@ -2287,8 +2300,108 @@ PAGES.automation=async el=>{
 async function saveGPIO(btn){const pins=id=>val(id).split(/[\s,;]+/).filter(Boolean).map(s=>/^\d+$/.test(s)?+s:s);await saveCfg('automation',{'gpio.outputs':pins('gpio-out'),'gpio.inputs':pins('gpio-in')},btn,'Uloženo — restartuj modul');}
 async function gpioW(v){const p=val('gpio-pin');if(p===''){toast('Zadej pin','err');return;}if(await run('automation','gpio_write',[+p,v])!==undefined)toast('GPIO '+p+' → '+(v?'HIGH':'LOW'));}
 async function gpioR(){const p=val('gpio-pin');if(p===''){toast('Zadej pin','err');return;}const r=await API.call('automation','gpio_read',[+p]);if(r.ok)$('#gpio-rv').textContent='= '+(r.result?'HIGH':'LOW');else toast(r.error,'err');}
-function rulePreset(n,t,a){$('#rule-n').value=tr(n);$('#rule-t').value=t;$('#rule-a').value=a;$('#rule-n').focus();toast('Vyplněno — zkontroluj a klikni Přidat pravidlo');}
-async function addRule(btn){if(await busy(btn,()=>run('automation','add_rule',[val('rule-n'),val('rule-t').trim(),val('rule-a').trim()],'Pravidlo přidáno')))render();}
+
+// Commands of rules and buttons: the server knows them all, with names (automation/commands.py). A part in braces is
+// an example of a value.
+let CMDS={conditions:[],actions:[]},RULES=[],cmdN=0;
+/** what a command is: {x: its line in the list, v: the value in it}, null = there is nothing like it */
+function cmdFind(kind,cmd){
+  const same=CMDS[kind].find(x=>x.cmd===cmd);if(same)return {x:same,v:same.value||''};
+  let best=null;
+  for(const x of CMDS[kind]){
+    const m=/^(.*?)\{.*\}(.*)$/.exec(x.cmd),n=m&&m[1].length+m[2].length;
+    if(m&&cmd.length>n&&cmd.startsWith(m[1])&&cmd.endsWith(m[2])&&!(best&&best.n>=n))best={x,v:cmd.slice(m[1].length,cmd.length-m[2].length),n};
+  }
+  return best;
+}
+const cmdDay=d=>{const n=['mon','tue','wed','thu','fri','sat','sun'].indexOf(d);return n<0?d:new Date(Date.UTC(2024,0,1+n)).toLocaleDateString(RPI_LOC,{weekday:'short',timeZone:'UTC'});};
+/** a command in words, "přepnout kameru na Pryč"; '' = not in the list */
+function cmdSay(kind,cmd){
+  const f=cmdFind(kind,cmd);if(!f)return '';
+  const t=tr(f.x.say||f.x.name),v=cmd.startsWith('day:')?f.v.replace(/[a-z]{3}/g,cmdDay).replace(/,/g,', ').replace(/-/g,'–'):f.v;
+  return (t[0].toLowerCase()+t.slice(1)).replace('%s',()=>v);
+}
+const cmdText=(kind,cmd)=>{const t=cmdSay(kind,cmd);return t?esc(t):`<span class="mono">${esc(cmd)}</span>`;};
+function ruleText(r){
+  const en=RPI_LANG==='en',join=r.match==='any'?(en?' or ':' nebo '):(en?' and ':' a ');
+  return (en?'When ':'Když ')+r.triggers.map(c=>cmdText('conditions',c)).join(join)+' → '+r.actions.map(c=>cmdText('actions',c)).join(', ');
+}
+// a field with a list of commands under it: all of them, or those that fit what is typed
+function cmdField(kind,v='',id=''){
+  id=id||'cmd'+(++cmdN);
+  const many=id.startsWith('cmd'),c=kind==='conditions';
+  return `<div class="cmd" data-kind="${kind}"><div class="cmd-r"><div class="cmd-in"><input id="${id}" value="${esc(v)}" placeholder="Vyber ze seznamu, nebo piš" aria-label="${c?'Podmínka':'Akce'}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}-l" oninput="cmdType(this)" onfocus="if(!this.value)cmdType(this)" onkeydown="cmdKey(event,this)">
+    <button type="button" tabindex="-1" onclick="cmdAll(this)" aria-label="Ukázat všechny možnosti" title="Ukázat všechny možnosti">${icon('chev')}</button></div>
+    ${many?btnI('x',`this.closest('.cmd').remove()`,c?'Odebrat podmínku':'Odebrat akci','ghost'):''}</div>
+    <div class="cmd-h"><span translate="no">${v?esc(cmdSay(kind,v)):''}</span> <span class="cmd-m"></span></div><div class="cmd-l" id="${id}-l" role="listbox" onmousedown="event.preventDefault()" hidden></div></div>`;
+}
+const fold=t=>t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+/** the lines that have all the typed words in them, the ones that begin with them first */
+function cmdMatch(kind,q){
+  const words=fold(q).split(/\s+/).filter(Boolean);
+  return CMDS[kind].map((x,n)=>{
+    const cmd=x.cmd.replace(/[{}]/g,''),hay=' '+fold([cmd,x.name,x.value||'',tr(x.name),x.group,tr(x.group)].join(' '));
+    return {x,n,k:!words.every(w=>hay.includes(w))?9:cmd.startsWith(q)?0:words.every(w=>new RegExp('[^\\p{L}\\p{N}]'+w.replace(/[^\p{L}\p{N}]/gu,'\\$&'),'u').test(hay))?1:2};
+  }).filter(o=>o.k<9).sort((a,b)=>a.k-b.k||a.n-b.n).map(o=>o.x);
+}
+function cmdShow(f,list,groups){
+  const l=f.querySelector('.cmd-l'),i=f.querySelector('input');let g='';
+  f._list=list;f._at=-1;f._all=!!groups;l.hidden=!list.length;
+  i.setAttribute('aria-expanded',!l.hidden);i.removeAttribute('aria-activedescendant');
+  l.innerHTML=list.map((x,n)=>{
+    const head=groups&&x.group!==g?`<div class="cmd-g">${esc(x.group)}</div>`:'';g=x.group;
+    return head+`<button type="button" class="cmd-o" role="option" id="${i.id}-${n}" tabindex="-1" onclick="cmdPick(this.closest('.cmd'),${n})"><span translate="no">${esc(tr(x.name).replace('%s',()=>x.value||''))}</span><code>${esc(x.cmd.replace(/[{}]/g,''))}</code></button>`;
+  }).join('');
+  l.scrollTop=0;
+}
+function cmdHint(f,more=''){
+  const v=f.querySelector('input').value.trim(),[t,m]=f.querySelectorAll('.cmd-h span');
+  t.textContent=v?cmdSay(f.dataset.kind,v):'';m.textContent=more;
+}
+function cmdType(i){
+  const f=i.closest('.cmd'),q=i.value.trim(),list=q?cmdMatch(f.dataset.kind,q):CMDS[f.dataset.kind];
+  cmdShow(f,list,!q);cmdHint(f,q&&!list.length&&!cmdFind(f.dataset.kind,q)?'V seznamu nic takového není':'');
+}
+function cmdAll(b){
+  const f=b.closest('.cmd'),open=f._all&&!f.querySelector('.cmd-l').hidden;
+  cmdShow(f,open?[]:CMDS[f.dataset.kind],true);
+  if(!open&&matchMedia('(pointer:fine)').matches){const i=f.querySelector('input');if(i.value)i.focus();else{i.onfocus=null;i.focus();}}
+}
+function cmdPick(f,n){
+  const i=f.querySelector('input'),c=f._list[n].cmd,a=c.indexOf('{'),b=c.indexOf('}');
+  i.value=c.replace(/[{}]/g,'');cmdShow(f,[]);cmdHint(f,a<0?'':'· '+tr('Přepiš na svoji hodnotu'));
+  if(a>=0){i.focus();i.setSelectionRange(a,b-1);}
+}
+function cmdKey(e,i){
+  const f=i.closest('.cmd'),l=f.querySelector('.cmd-l'),open=!l.hidden,d={ArrowDown:1,ArrowUp:-1}[e.key];
+  if(d){
+    e.preventDefault();if(!open)cmdShow(f,CMDS[f.dataset.kind],true);
+    const os=l.querySelectorAll('.cmd-o');if(!os.length)return;
+    os[f._at]?.classList.remove('cur');f._at=(f._at+d+os.length+(f._at<0&&d<0?1:0))%os.length;
+    os[f._at].classList.add('cur');os[f._at].scrollIntoView({block:'nearest'});i.setAttribute('aria-activedescendant',os[f._at].id);
+  }else if(open&&e.key==='Enter'&&f._at>=0){e.preventDefault();cmdPick(f,f._at);}
+  else if(open&&e.key==='Escape'){e.stopPropagation();cmdShow(f,[]);}
+  else if(e.key==='Tab')cmdShow(f,[]);
+}
+document.addEventListener('pointerdown',e=>document.querySelectorAll('.cmd-l:not([hidden])').forEach(l=>{const f=l.closest('.cmd');if(!f.contains(e.target))cmdShow(f,[]);}));
+function cmdAdd(box,kind){$(box).insertAdjacentHTML('beforeend',cmdField(kind));$(box).lastElementChild.querySelector('input').focus();}
+/** the form for a new rule, or for changing *r* (without an id it's only a suggestion) */
+function ruleHtml(r){
+  const old=r?.id,add=(box,kind,t)=>`<button class="btn sm" onclick="cmdAdd('${box}','${kind}')">${icon('plus')}${t}</button>`;
+  return `<div class="fg">${fld('Název',inp('rule-n',r?.name,'maxlength="80"'))}</div><div class="fg cmd-c"><div>
+      <div class="cmd-t"><b>Když</b>${sel('rule-m',[['all','Musí platit všechny'],['any','Stačí jedna']],r?.match||'all').replace('<select','<select aria-label="Podmínka"')}</div>
+      <div id="rule-t">${(r?.triggers||['']).map(v=>cmdField('conditions',v)).join('')}</div>${add('#rule-t','conditions','Přidat podmínku')}</div><div>
+      <div class="cmd-t"><b>Pak</b></div>
+      <div id="rule-a">${(r?.actions||['']).map(v=>cmdField('actions',v)).join('')}</div>${add('#rule-a','actions','Přidat akci')}</div></div>
+    <div class="btns"><button class="btn pri" onclick="saveRule(this,${ja(old||'')})" ${isRunning('automation')?'':'disabled'}>${old?icon('check')+'Uložit pravidlo':icon('plus')+'Přidat pravidlo'}</button>${r?`<button class="btn" onclick="ruleForm()">Zrušit</button>`:''}</div>`;
+}
+function ruleForm(r){const f=$('#rule-form');f.innerHTML=ruleHtml(r);if(r)f.scrollIntoView({block:'center',behavior:'smooth'});}
+function rulePreset(name,triggers,actions){ruleForm({name:tr(name),triggers,actions});toast('Vyplněno — zkontroluj a klikni Přidat pravidlo');}
+async function saveRule(btn,id){
+  const all=box=>[...document.querySelectorAll(box+' input')].map(i=>i.value.trim()).filter(Boolean);
+  const args=[val('rule-n').trim(),all('#rule-t'),all('#rule-a'),val('rule-m')];
+  if(await busy(btn,()=>id?run('automation','update_rule',[id,...args],'Pravidlo uloženo'):run('automation','add_rule',args,'Pravidlo přidáno')))render();
+}
 async function removeRule(id,n){if(confirm('Smazat pravidlo '+trRaw(n)+'?')&&await run('automation','remove_rule',[id])!==undefined)render();}
 async function addSwitch(btn){
   const name=val('sw-name'),pin=val('sw-pin');if(!name||pin===''){toast('Vyplň název a pin','err');return;}
