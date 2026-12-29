@@ -152,6 +152,7 @@ body.nav-open .scrim{opacity:1;pointer-events:auto}
 .btn.wide{width:100%}
 .btn.done{background:var(--okc-soft)!important;color:var(--okc)!important;border-color:transparent!important}
 .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.btn.talk{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 @media (pointer:coarse){.btn{height:42px}.btn.sm{height:36px}.btn.ic{width:42px}.btn.sm.ic{width:36px}}
 
 /* badges */
@@ -555,7 +556,8 @@ const ICONS={
   shuffle:'<polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/>',
   repeat:'<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
   repeat1:'<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/><path d="M11 10.5l1.5-1v5"/>',
-  volume:'<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/>',
+  mic:'<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>',
+volume:'<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/>',
   bt:'<polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/>',
   radio:'<circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/>',
   check:'<polyline points="20 6 9 17 4 12"/>',
@@ -1239,7 +1241,7 @@ PAGES.camera=async el=>{
   const mode=info.mode||cfg.mode||'away';
   let ctl=null;if(running&&hasPerm('config')){const r=await API.call('camera','camera_controls');if(r.ok)ctl=r.result;}
   let liveCard='';
-  _camCard=null;
+  _camCard=null;_camTalk=!!info.intercom;
   if(running&&hasPerm('view_stream')){
     _camCard=(mode,info)=>`<section class="card" id="cam-card" data-mode="${esc(mode)}"><div class="ch"><h3>${icon('video')}Živý obraz</h3>
       <div class="ch-act"><div class="mode-sw" role="group" aria-label="Režim kamery">
@@ -1251,6 +1253,7 @@ PAGES.camera=async el=>{
       <div class="btns">
         <a class="btn" href="/rpicore/videostream" target="_blank" rel="noopener">${icon('max')}Celá obrazovka</a>
         ${ast.enabled||aud.enabled?`<button class="btn" id="aud-btn" onclick="camAudio(this)">${icon('volume')}Poslech</button><audio id="cam-audio" preload="none"></audio>`:''}
+        ${hasPerm('talk')&&_camTalk?`<button class="btn talk" id="talk-btn" onpointerdown="talkDown(event,this)" onpointerup="talkUp()" onpointercancel="talkUp()" oncontextmenu="return false" onclick="if(!event.detail)talkKey()" title="Podrž a mluv, nebo klepni a mluv do dalšího klepnutí">${icon('mic')}Mluvit</button>`:''}
         ${hasPerm('snapshot')?`<button class="btn" onclick="camSnap(this)">${icon('camera')}Snímek</button>`:''}
         ${hasPerm('recording')?`<button class="btn" onclick="camClip(this)" title="Uloží posledních ${esc(clip.pre_seconds)} s a dalších ${esc(clip.post_seconds)} s">${icon('video')}Uložit klip</button>`:''}
         ${hasPerm('recording')?`<button class="btn ${info.is_recording?'danger':''}" id="rec-btn" onclick="camRec(this)">${info.is_recording?icon('stop')+'Zastavit nahrávání':icon('video')+'Nahrávat'}</button>`:''}
@@ -1276,9 +1279,11 @@ PAGES.camera=async el=>{
       ${tg('aud-en',aud.enabled,'Mikrofon kamery','Živý poslech a zvuk v klipech i ručním nahrávání. Vytíží asi 30 % jednoho jádra RPi.',`keep(this,saveCfg('camera',{'audio.enabled':this.checked})).then(()=>setTimeout(()=>{if(page==='camera')render();},2500))`)}
       <div class="tg"><div class="tg-t"><b>Citlivost mikrofonu</b><span>Při chrastění nebo přebuzení sniž.</span></div><b id="aud-gv">${esc(aud.gain)} %</b></div>
       <input type="range" min="0" max="100" value="${esc(aud.gain)}" oninput="$('#aud-gv').textContent=this.value+' %'" onchange="saveCfg('camera',{'audio.gain':+this.value})" aria-label="Citlivost mikrofonu">
-      ${running?`<div class="note small" style="margin-top:10px">${mode==='home'?'V režimu Doma je mikrofon vypnutý.':ast.running?`${icon('check')} Mikrofon běží (${esc(ast.device)})${ast.listeners?` · poslouchá ${ast.listeners}`:''}`:ast.error?`${icon('alert')} ${esc(ast.error)}`:aud.enabled?'Mikrofon se spouští…':'Mikrofon je vypnutý.'}</div>`:''}`):''}
+      ${running?`<div class="note small" style="margin-top:10px">${mode==='home'?'V režimu Doma je mikrofon vypnutý.':ast.running?`${icon('check')} Mikrofon běží (${esc(ast.device)})${ast.listeners?` · poslouchá ${ast.listeners}`:''}`:ast.error?`${icon('alert')} ${esc(ast.error)}`:aud.enabled?'Mikrofon se spouští…':'Mikrofon je vypnutý.'}</div>`:''}
+      ${info.intercom?`<div class="tg"><div class="tg-t"><b>Reproduktor pro interkom</b><span>Hraje z něj hlas po stisku Mluvit. Výstup hudby se tím nemění. Nový Bluetooth reproduktor spáruješ v Médiích, modul Média k tomu musí běžet.</span></div></div>
+      <div class="btns" id="spk" style="margin:0"><div class="skel" style="flex:1;height:40px"></div></div>`:''}`):''}
     </div>
-    ${ctl?camCtlCard(ctl):''}
+    ${ctl?camCtlCard(ctl,info.timestamp):''}
     ${hasPerm('files')?`<section class="card"><div class="ch"><h3>${icon('file')}Soubory</h3><div class="ch-act">
       <div class="tabs"><button id="tab-recordings" onclick="loadFiles('recordings')">Nahrávky</button><button id="tab-snapshots" onclick="loadFiles('snapshots')">Snímky</button></div>
       ${btnI('refresh','loadFiles()','Obnovit')}</div></div><div id="files"><div class="skel"></div></div></section>`:''}
@@ -1300,13 +1305,14 @@ PAGES.camera=async el=>{
   after(el,()=>{
     if(S.camera&&S.camera.mode===mode)camLive();       // says why there is no picture right away
     if(hasPerm('files')){_camFilesAll=false;loadFiles(_camFolder);}
-    cleanups.push(()=>{const img=$('#cam-live');if(img){img.removeAttribute('src');img.remove();}camAudioStop();});
+    spkLoad();
+    cleanups.push(()=>{const img=$('#cam-live');if(img){img.removeAttribute('src');img.remove();}camAudioStop();camTalkStop();});
   });
 };
 // Obraz kamery (V4L2): ostření, expozice, jas… – uloží se do configu a hned se použijí.
 const CAM_CTL_NAMES={focus_auto:'automatické ostření',focus:'ostření',exposure_auto:'automatická expozice',exposure:'expozice',brightness:'jas obrazu',contrast:'kontrast',power_line:'frekvence sítě'};
 const CAM_CTL_KEYS={focus_auto:'focus_automatic_continuous',focus:'focus_absolute',exposure_auto:'auto_exposure',exposure:'exposure_time_absolute',brightness:'brightness',contrast:'contrast',power_line:'power_line_frequency'};
-function camCtlCard(ctl){
+function camCtlCard(ctl,ts){
   const c=ctl.config||{},h=ctl.controls||{};
   const has=k=>!!h[CAM_CTL_KEYS[k]];
   const rng=(k,lbl,hint,v,disabled)=>{const d=h[CAM_CTL_KEYS[k]];return `<div class="tg"><div class="tg-t"><b>${lbl}</b>${hint?`<span>${hint}</span>`:''}</div><b id="ctl-${k}-v">${esc(v)}</b></div>
@@ -1327,7 +1333,16 @@ function camCtlCard(ctl){
     ${has('contrast')?rng('contrast','Kontrast','',c.contrast??128,false):''}
     </div></div>
     ${has('power_line')?`<div class="fg ctl-pl" style="margin-top:10px">${fld('Frekvence sítě',sel('ctl-pl',[['50','50 Hz (Evropa)'],['60','60 Hz'],['0','Vypnuto']],String(c.power_line??50)).replace('<select ',`<select onchange="camCtl('power_line',+this.value)" `),'Proti blikání pod zářivkami / LED.')}</div>`:''}
+    ${ts?tg('cam-ts',ts.on,'Datum a čas v obraze','Proužek dole přímo v obraze, takže je i ve snímcích a záznamech. Zakryje spodních 5 % obrazu.','camStamp(this)')+`<div id="cam-ts-n">${camStampNote(ts)}</div>`:''}
     <div class="btns"><button class="btn" onclick="camCtlReset(this)">${icon('refresh')}Výchozí</button></div>`);
+}
+const camStampNote=ts=>ts.on&&ts.supported===false?`<div class="note small">${icon('alert')} Do obrazu téhle kamery se datum a čas vložit nedá.</div>`:'';
+async function camStamp(sw){
+  const on=sw.checked;
+  if(!await saveCfg('camera',{timestamp:on})){sw.checked=!on;return;}
+  $('#cam-ts-n').innerHTML='';if(!on)return;
+  await pause(2500);                                     // the next pictures show whether it works
+  const r=await API.call('camera','get_status_info'),n=$('#cam-ts-n');if(r.ok&&n)n.innerHTML=camStampNote(r.result.timestamp);
 }
 function camExVal(p,mn,mx){return Math.round(mn*Math.pow(mx/mn,p/1000));}
 function camExMs(v){return nf(v/10,v<100?1:0)+' ms';}
@@ -1407,7 +1422,7 @@ function znDraw(){
 function znFlip(i){ZN.list[i].mode=ZN.list[i].mode==='ignore'?'watch':'ignore';znDraw();}
 function znDel(i){ZN.list.splice(i,1);znDraw();}
 async function znSave(btn){if(await saveCfg('camera',{'motion.zones':ZN.list},btn,'Oblasti uloženy')){closeSheet();render();}}
-let _camCard=null;
+let _camCard=null,_camTalk=false;
 function camErr(msg){const i=$('#cam-live'),e=$('#cam-err'),t=$('#cam-err-t');if(!e)return;
   msg=msg||'Obraz z kamery se nepodařilo načíst';if(t&&t.dataset.m!==msg){t.dataset.m=msg;t.textContent=msg;}
   i.style.display='none';e.style.display='flex';}
@@ -1415,7 +1430,7 @@ function camErr(msg){const i=$('#cam-live'),e=$('#cam-err'),t=$('#cam-err-t');if
 function camLive(){
   const c=S.camera,box=$('#cam-card');if(!box||!c||!_camCard)return;
   if(c.mode!==box.dataset.mode){              // changed by the app, a rule or a button
-    camAudioStop();box.outerHTML=_camCard(c.mode,{is_recording:c.is_recording});return;}
+    camAudioStop();camTalkStop();box.outerHTML=_camCard(c.mode,{is_recording:c.is_recording});return;}
   recBtn(c.is_recording);
   if(c.mode==='home')return;
   const why=c.problem||(c.frame_age_s==null?'Čekám na obraz…':c.frame_age_s>10?'Kamera teď neposílá obraz':'');
@@ -1471,6 +1486,96 @@ async function camAudioFeed(s,a,ms,url){
     if(end-a.currentTime>3)a.currentTime=Math.max(from,end-.6);           // live: don't fall behind
     if(a.currentTime-from>30){sb.remove(from,a.currentTime-10);await idle();}
   }
+}
+// Interkom: hold the button and talk, or tap it and talk until the next tap. The microphone gives raw 16 kHz
+// samples in pieces of 0.1 s; every request takes all that was recorded while the previous one was on its way.
+let _talk=null,_talkAt=0,_talkSent=Promise.resolve();
+const TALK_REC=`registerProcessor('talk',class extends AudioWorkletProcessor{
+  constructor(){super();this.step=sampleRate/16000;this.at=this.sum=this.cnt=this.n=0;this.out=new Int16Array(1600);}
+  process(inputs){
+    for(const v of inputs[0][0]||[]){
+      this.sum+=v;this.cnt++;
+      if(++this.at<this.step)continue;
+      this.at-=this.step;this.out[this.n++]=Math.max(-1,Math.min(1,this.sum/this.cnt))*32767;this.sum=this.cnt=0;
+      if(this.n===1600){this.port.postMessage(this.out.slice());this.n=0;}
+    }
+    return true;
+  }
+});`;
+function talkDown(e,b){
+  if(e.button)return;
+  if(_talk){camTalkStop();return;}
+  b.setPointerCapture(e.pointerId);_talkAt=Date.now();camTalk();
+}
+function talkUp(){
+  const held=_talkAt?Date.now()-_talkAt:0;_talkAt=0;if(!_talk||!held)return;
+  if(held>400&&!_talk.asking)camTalkStop();else talkShow();      // a short tap leaves it on, and so does the browser's question
+}
+function talkKey(){if(_talk)camTalkStop();else camTalk();}
+function talkShow(){
+  const b=$('#talk-btn');if(!b)return;
+  b.classList.toggle('ok',!!_talk);b.setAttribute('aria-pressed',!!_talk);
+  b.innerHTML=!_talk?icon('mic')+'Mluvit':!_talk.ready?icon('mic')+'Připojuji…':_talkAt?icon('mic')+'Mluvíš…':icon('stop')+'Přestat mluvit';
+}
+const talkOff=t=>{if(t.stream)t.stream.getTracks().forEach(x=>x.stop());if(t.ac)t.ac.close().catch(()=>{});};
+async function camTalk(){
+  const md=navigator.mediaDevices;
+  if(!md||!md.getUserMedia||!window.AudioWorkletNode){
+    _talkAt=0;toast('Na téhle adrese prohlížeč mikrofon nepustí. Mluv z aplikace, nebo otevři panel přes https.','err');return;}
+  const t=_talk={id:crypto.randomUUID(),q:[],asking:true};
+  talkShow();const a=$('#cam-audio');if(a)a.muted=true;           // or it would be heard back from the camera
+  if(navigator.permissions)navigator.permissions.query({name:'microphone'}).then(p=>{t.asking=p.state==='prompt';},()=>{});
+  try{
+    t.stream=await md.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+    t.asking=false;
+    if(_talk!==t)return talkOff(t);
+    t.ac=new AudioContext();
+    const url=URL.createObjectURL(new Blob([TALK_REC],{type:'text/javascript'}));
+    await t.ac.audioWorklet.addModule(url);URL.revokeObjectURL(url);
+    if(_talk!==t)return;
+    const rec=new AudioWorkletNode(t.ac,'talk',{numberOfOutputs:0});
+    rec.port.onmessage=e=>{if(_talk!==t)return;t.q.push(e.data);if(t.q.length>20)t.q.shift();talkSend(t);};
+    t.ac.createMediaStreamSource(t.stream).connect(rec);await t.ac.resume();
+  }catch(e){
+    if(_talk!==t)return talkOff(t);
+    camTalkStop();toast(e.name==='NotAllowedError'?'Prohlížeč nemá povolený mikrofon':e.name==='NotFoundError'?'Tohle zařízení nemá mikrofon':'Mikrofon se nepodařilo zapnout','err');
+  }
+}
+function camTalkStop(){
+  const t=_talk;if(!t)return;
+  _talk=null;_talkAt=0;t.done=true;talkOff(t);talkShow();
+  setTimeout(()=>{const a=$('#cam-audio');if(a&&!_talk)a.muted=false;},2000);      // the last words are still on their way
+  if(t.sent)talkSend(t);
+}
+function talkSend(t){
+  if(t.busy||t.closed)return;
+  t.busy=t.sent=true;_talkSent=talkPieces(t,_talkSent);
+}
+async function talkPieces(t,before){
+  await before;                                       // pressed again quickly: the server first needs the end of the last one
+  while(!t.closed&&(t.q.length||t.done)){
+    const body=new Blob(t.q.splice(0));t.closed=!!t.done;
+    const r=await API.req(`/api/camera/talk?s=${t.id}${t.closed?'&end=1':''}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body});
+    if(!r.ok){t.closed=true;if(_talk===t)camTalkStop();toast(r.error||'Chyba','err');}
+    else if(r.ready&&!t.ready){t.ready=true;if(_talk===t)talkShow();}
+  }
+  t.busy=false;
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)camTalkStop();});
+async function spkLoad(){
+  if(!$('#spk'))return;
+  const r=await API.call('camera','speakers'),el=$('#spk');if(!el)return;
+  if(!r.ok){el.innerHTML=`<div class="note err small">${esc(r.error)}</div>`;return;}
+  const d=r.result,kind={bluetooth:' · Bluetooth',usb:' · USB'};
+  el.innerHTML=sel('spk-s',[['',`Automaticky (${d.automatic?trRaw(d.automatic):'nic není připojené'})`],
+    ...d.speakers.map(s=>[s.id,trRaw(s.name)+(kind[s.kind]||'')+(s.connected?'':' · nepřipojeno')])],d.device)
+    .replace('<select ',`<select style="flex:1;min-width:180px" data-was="${esc(d.device)}" aria-label="Reproduktor pro interkom" onchange="spkSet(this)" `)
+    +`<button class="btn" onclick="spkTest(this)">${icon('volume')}Vyzkoušet</button>`;
+}
+async function spkSet(s){if(await saveCfg('camera',{'intercom.device':s.value}))s.dataset.was=s.value;else s.value=s.dataset.was;}
+async function spkTest(btn){
+  const r=await busy(btn,()=>API.call('camera','speaker_test'));
+  if(r.ok)toast('Zahráno: '+trRaw(r.result));else toast(r.error,'err');
 }
 async function camClip(btn){
   const r=await busy(btn,()=>API.call('camera','save_clip'));
@@ -2472,7 +2577,7 @@ async function changePw(btn,same){
 async function portalUpdate(btn){const r=await busy(btn,()=>API.post('/api/portal/update'));r.ok&&r.path?toast('Portál zapsán: '+r.path):toast('Portál nejde zapsat (chybí /var/www/html?)','err');}
 
 // ── ACL ───────────────────────────────────────────────────────────────────────
-const PERM_LABELS={view_stream:'Stream kamery',console:'Konzole / logy',modules:'Správa modulů',config:'Konfigurace',files:'Soubory',recording:'Nahrávání',snapshot:'Snímky',motion:'Režim kamery / pohyb',cast:'Google Cast',feeder:'Krmítko'};
+const PERM_LABELS={view_stream:'Stream kamery',talk:'Interkom',console:'Konzole / logy',modules:'Správa modulů',config:'Konfigurace',files:'Soubory',recording:'Nahrávání',snapshot:'Snímky',motion:'Režim kamery / pohyb',cast:'Google Cast',feeder:'Krmítko'};
 PAGES.acl=async el=>{
   if(!hasPerm('config')){el.innerHTML=lockedPage('config');return;}
   const r=await API.get('/api/acl');

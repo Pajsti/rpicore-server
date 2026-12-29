@@ -48,7 +48,9 @@ from typing import Any
 
 from rpicore.core.http_server import BoundedServer
 from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge, num
-from rpicore.modules.camera.saver import LowStream
+from rpicore.modules.camera.intercom import Intercom, check_device
+from rpicore.modules.camera.saver import LowStream, Segments
+from rpicore.modules.camera.stamp import Stamp
 from rpicore.modules.camera.zones import ZoneDetector, clean_zones
 
 DEFAULTS: dict[str, Any] = {
@@ -107,6 +109,11 @@ DEFAULTS: dict[str, Any] = {
         "bitrate": 48,        # kbit/s MP3
         "gain":    70,        # mic capture level in % (100 % = +60 dB → clipping)
     },
+    # Talking through the camera: the speaker for it, chosen apart from the one for music
+    "intercom": {
+        "device": "",         # "" = auto (Bluetooth, USB, jack, HDMI), otherwise the id from speakers()
+    },
+    "timestamp": False,       # date and time in the picture itself, so also in snapshots, clips and recordings
 }
 
 _MAX_BUF = 8 * 1024 * 1024
@@ -229,6 +236,7 @@ class CameraModule(BaseModule):
 
     def check_config(self, changed: dict) -> None:
         self._check_port(changed.get("stream_port"))
+        check_device(changed.get("intercom.device", ""))
 
     def __init__(self, config: dict, event_bus) -> None:
         merged = deep_merge(DEFAULTS, config)
@@ -240,7 +248,7 @@ class CameraModule(BaseModule):
         self._frame_seq: int                = 0
         self._proc_lock                     = threading.Lock()
         self._latest_jpeg: bytes | None     = None
-        self._prev_jpeg: bytes | None       = None
+        self._stamp                         = Stamp()
         self._last_frame_time: float | None = None
         self._waiting_since: float          = time.monotonic()      # for the first picture
         self._ffmpeg_proc                   = None
@@ -276,6 +284,7 @@ class CameraModule(BaseModule):
         self._audio_dev: str                = ""
         self._manual_audio_f                = None   # open file while recording manually
         self._manual_audio_path: str | None = None
+        self._intercom                      = Intercom(self.log, self._speaker_id)
         # stream auth token — persistent across restarts.
         # First run: generated and saved to config.yaml via bus event.
         # Subsequent runs: loaded from merged config.
@@ -329,6 +338,7 @@ class CameraModule(BaseModule):
         self._stop_event.set()
         self._kill_ffmpeg()
         self._kill_audio()
+        self._intercom.stop()
         self.stop_recording()
         if self._server:
             self._server.shutdown()
@@ -399,17 +409,19 @@ class CameraModule(BaseModule):
         if self._config.get("record", True):
             rec_dir = Path(self._config.get("record_dir", "~/recordings")).expanduser()
             rec_dir.mkdir(parents=True, exist_ok=True)
-            seg = max(1, int(self._config.get("segment_minutes", 10))) * 60
             # strftime pattern → one file per segment instead of one ever-growing file
             rec_path = str(rec_dir / "rec_%Y%m%d_%H%M%S.mkv")
-            cmd += ["-map", "0:v", "-vcodec", "copy",
-                    "-f", "segment", "-segment_time", str(seg),
-                    "-reset_timestamps", "1", "-strftime", "1", rec_path]
+            if not self._records_stamped():
+                cmd += ["-map", "0:v", "-vcodec", "copy",
+                        "-f", "segment", "-segment_time", str(self._segment_s()),
+                        "-reset_timestamps", "1", "-strftime", "1", rec_path]
 
         if self._config.get("preview_transcode", False):
             vf = f"scale={pscale[0]}:{pscale[1]},fps={pfps}" if pscale else f"fps={pfps}"
-            cmd += ["-map", "0:v", "-threads", "1", "-vf", vf, "-q:v", "8",
-                    "-f", "mjpeg", "-flush_packets", "1", "pipe:1"]
+            # working in slices puts a marker after every row of the picture, the date and time need them
+            slices = ["-threads", "2", "-thread_type", "slice", "-huffman", "default"]
+            cmd += ["-map", "0:v", *(slices if self._config.get("timestamp") else ["-threads", "1"]),
+                    "-vf", vf, "-c:v", "mjpeg", "-q:v", "8", "-f", "mjpeg", "-flush_packets", "1", "pipe:1"]
         else:
             # camera JPEGs as-is; mjpeg2jpeg adds the Huffman tables some
             # webcams omit so browsers can show the frames. The stream
@@ -417,6 +429,27 @@ class CameraModule(BaseModule):
             cmd += ["-map", "0:v", "-c:v", "copy", "-bsf:v", "mjpeg2jpeg",
                     "-f", "mjpeg", "-flush_packets", "1", "pipe:1"]
         return cmd, rec_path
+
+    def _segment_s(self) -> int:
+        return max(1, int(self._config.get("segment_minutes", 10))) * 60
+
+    # ── date and time in the picture ───────────────────────────────────────────
+
+    def _records_stamped(self) -> bool:
+        """Continuous recording takes the frames from here, not straight from the camera. A small preview
+        made by preview_transcode isn't worth recording, so then it stays without the date and time."""
+        return bool(self._config.get("timestamp") and not self._config.get("preview_transcode"))
+
+    def _stamped(self, frame: bytes) -> bytes:
+        if not self._config.get("timestamp"):
+            return frame
+        return self._stamp.apply(frame, f"{datetime.now():%d.%m.%Y %H:%M:%S}")
+
+    def _on_config_change(self, changed: dict) -> None:
+        if "intercom" in changed:
+            self._intercom.stop("Reproduktor se změnil, zkus to znovu")
+        if "timestamp" in changed and (self._config.get("record", True) or self._config.get("preview_transcode")):
+            self._kill_ffmpeg()         # the capture starts again with another command
 
     # ── image controls (V4L2) ──────────────────────────────────────────────────
 
@@ -517,8 +550,11 @@ class CameraModule(BaseModule):
 
         cmd, rec_path = self._build_cmd()
         self._current_rec = rec_path
+        segments = None
         if rec_path:
             self.log.info("Recording → %s", rec_path)
+            if self._records_stamped():
+                segments = Segments(self.log, rec_path, self._segment_s())
 
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         with self._proc_lock:
@@ -539,6 +575,7 @@ class CameraModule(BaseModule):
 
         buf = b""
         frames = 0
+        before = None                      # the frame before this one
         # After an unclean restart the webcam may accept ffmpeg but send nothing usable: ffmpeg then
         # runs forever without output. Opening the device again helps.
         limit = float(self._config.get("stall_timeout", 10) or 0)
@@ -575,9 +612,9 @@ class CameraModule(BaseModule):
                     break
                 frame = buf[s:e+2]
                 buf = buf[e+2:]
+                picture = self._stamped(frame)
                 with self._lock:
-                    self._prev_jpeg = self._latest_jpeg
-                    self._latest_jpeg = frame
+                    self._latest_jpeg = picture
                     self._last_frame_time = time.monotonic()
                     self._frame_seq += 1
                     self._new_frame.notify_all()
@@ -588,16 +625,21 @@ class CameraModule(BaseModule):
                     # auto exposure settles in the first seconds – not motion
                     self._motion_mute_until = time.monotonic() + 3
                     self.log.info("First frame ✓ (%d bytes)", len(frame))
-                self._clip_feed(frame)
-                self._low.feed(frame)
-                # motion detection on every frame
-                self._check_motion(frame)
+                self._clip_feed(picture)
+                self._low.feed(picture)
+                if segments:
+                    segments.feed(picture)
+                # motion detection on every frame, without the date and time: changing digits aren't motion
+                self._check_motion(frame, before)
+                before = frame
                 last = time.monotonic()
 
         if not frames and self._stalls == stalls and self._mode != "home":
             self._stalls += 1              # ffmpeg gave up at once (camera busy or broken): try it less and less often
         self._stop_zones()
         self._kill_ffmpeg()
+        if segments:
+            segments.close()
         self._current_rec = None
 
     def _kill_ffmpeg(self) -> None:
@@ -630,7 +672,7 @@ class CameraModule(BaseModule):
                 and now - self._motion_last_alert >= mot.get("cooldown", 5)):
             self._motion_alert(f"{changed}/{needed} cells in zones")
 
-    def _check_motion(self, frame: bytes) -> None:
+    def _check_motion(self, frame: bytes, prev: bytes | None) -> None:
         mot = self._config.get("motion", {})
         enabled = mot.get("enabled", False)
         if enabled and mot.get("zones"):
@@ -643,8 +685,6 @@ class CameraModule(BaseModule):
         self._stop_zones()
         if not enabled:
             return
-        with self._lock:
-            prev = self._prev_jpeg
         if prev is None or prev == frame:
             return
 
@@ -976,6 +1016,23 @@ class CameraModule(BaseModule):
                 "device": self._audio_dev, "error": self._audio_error,
                 "listeners": len(self._audio_subs), "gain": int(self._audio_cfg()["gain"])}
 
+    # ── intercom (a voice on the speaker) ──────────────────────────────────────
+
+    def _speaker_id(self) -> str:
+        return str((self._config.get("intercom") or {}).get("device") or "")
+
+    def talk(self, who: str, sound: bytes, end: bool = False) -> dict:
+        """The next piece of a voice from the phone or the browser (webui /api/camera/talk)."""
+        return self._intercom.talk(who, sound, end)
+
+    def speakers(self) -> dict:
+        """Speakers for the intercom: {"device": chosen id, "automatic": name, "speakers": [...]}."""
+        return self._intercom.speakers()
+
+    def speaker_test(self) -> str:
+        """Plays a chime on the speaker for the intercom and returns its name."""
+        return self._intercom.test()
+
     def _rescale_video(self, video: Path, factor: float) -> bool:
         """Multiply video timestamps by *factor* in place (ffmpeg -itsscale, no re-encode)."""
         out = video.with_name(video.stem + ".ts.mkv")
@@ -1220,6 +1277,10 @@ class CameraModule(BaseModule):
             "is_recording":   self.is_recording(),
             "clip":           self.clip_status(),
             "audio":          self.audio_status(),
+            "intercom":       self._intercom.status(),
+            # supported: None = off, or no picture has come yet
+            "timestamp":      {"on": bool(self._config.get("timestamp")),
+                               "supported": self._stamp.supported if self._config.get("timestamp") else None},
             "retention_days": self._config.get("retention_days", 7),
             "motion_enabled": self._config.get("motion", {}).get("enabled", False),
             "motion_count":   self._motion_count,
@@ -1241,4 +1302,6 @@ class CameraModule(BaseModule):
             "stop_recording":  "Stop manual recording",
             "take_snapshot":   "Save snapshot",
             "save_clip":       "Save clip (pre-buffer + N s)",
+            "speakers":        "Speakers for the intercom",
+            "speaker_test":    "Play a chime on the speaker for the intercom",
         }

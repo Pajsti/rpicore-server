@@ -107,6 +107,9 @@ modules:
       rate: 22050
       bitrate: 48
       gain: 70
+    intercom:
+      device: ""             # reproduktor pro „Mluvit“, prázdné = automaticky (Bluetooth, pak USB)
+    timestamp: false         # datum a čas v proužku dole v obraze (i ve snímcích a záznamech)
 
   media:
     auto_start: false

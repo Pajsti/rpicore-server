@@ -271,6 +271,7 @@ _gate_limiter = _LoginLimiter()
 
 ALL_PERMS = [
     "view_stream",    # camera live stream
+    "talk",           # talk through the camera's speaker (intercom)
     "console",        # shell / logs access
     "modules",        # start/stop modules + module actions
     "config",         # change configuration
@@ -282,7 +283,7 @@ ALL_PERMS = [
     "feeder",         # fish feeder (feed now, schedule)
 ]
 
-_PERM_NAMES = {"view_stream": "Stream kamery", "console": "Konzole / logy", "modules": "Správa modulů", "config": "Konfigurace",
+_PERM_NAMES = {"view_stream": "Stream kamery", "talk": "Interkom", "console": "Konzole / logy", "modules": "Správa modulů", "config": "Konfigurace",
                "files": "Soubory", "recording": "Nahrávání", "snapshot": "Snímky", "motion": "Režim kamery / pohyb",
                "cast": "Google Cast", "feeder": "Krmítko"}
 
@@ -297,7 +298,7 @@ _CALL_PERMS = {
             "snapshot":    "take_snapshot",
             "recording":   "start_recording stop_recording is_recording save_clip",
             "motion":      "set_mode toggle_mode",
-            "config":      "camera_controls apply_controls set_controls",
+            "config":      "camera_controls apply_controls set_controls speakers speaker_test",
         },
         "fishfeeder": {
             "feeder": "feed_now stop_feeding test_relay cycle_index times_for next_feed set_schedule "
@@ -1114,6 +1115,8 @@ class _H(BaseHTTPRequestHandler):
         if p.startswith("//"):
             p = "/" + p.lstrip("/")
         foreign = not self._same_origin()
+        if p == "/api/camera/talk":
+            return self._talk(foreign)
         try:
             body = self._read_json()      # read even when refusing, or the browser may see a reset instead of 403
         except (ValueError, RecursionError):
@@ -1321,6 +1324,31 @@ class _H(BaseHTTPRequestHandler):
             pass
         finally:
             cam.audio_unsubscribe(q)
+
+    def _talk(self, foreign: bool):
+        """A piece of a voice for the intercom: raw sound in the body, ?s= who is talking, &end=1 = the last one."""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if not 0 <= n <= 100_000:
+            return self._json({"ok": False, "error": "Neplatný zvuk"}, 413)
+        sound = self.rfile.read(n)          # even when refusing, see do_POST
+        if foreign:
+            return self._json({"ok": False, "error": "Požadavek z cizí stránky odmítnut"}, 403)
+        if not self._authed():
+            return self._json({"ok": False, "error": "unauthorized"}, 401)
+        if not self._require_perm("talk"):
+            return
+        mgr = self.webui._manager
+        cam = mgr._loaded.get("camera") if mgr else None
+        if cam is None or cam.status.value != "running":
+            return self._json({"ok": False, "error": "Modul kamery neběží"}, 503)
+        ask = parse_qs(urlparse(self.path).query)
+        try:
+            self._json({"ok": True, **cam.talk(ask.get("s", [""])[0], sound, ask.get("end", [""])[0] == "1")})
+        except (RuntimeError, ValueError) as e:
+            self._json({"ok": False, "error": why(e)})
 
     def _proxy_camera_snapshot(self):
         port, tok = self._cam_target()

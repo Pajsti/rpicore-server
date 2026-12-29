@@ -76,16 +76,24 @@ card instead. On a narrow screen (one column) nothing is shortened.
 
 ### Kamera
 - **Živý obraz**: live picture, *Pryč / Doma* mode (Doma = privacy, no picture), full screen, listen
-  (microphone), snapshot, save clip, start/stop recording.
+  (microphone), talk, snapshot, save clip, start/stop recording.
+- **Mluvit** (intercom): hold the button and talk, or tap it and talk until the next tap. Your voice plays from a
+  speaker connected to the Pi, not from the camera. Browsers only allow the microphone over `https` (and on
+  `localhost`), so on the home `http` address talk from the app. Listening is muted while you talk.
 - **Detekce pohybu**: on/off, save a clip on motion, sensitivity, pause between alerts, seconds kept
   before and after the motion. **Oblasti detekce → Upravit** draws zones over the camera picture: pick
   *Hlídat* (watch) or *Nehlídat* (ignore) and draw around a place in one stroke. Without a *Hlídat* zone the
   whole picture is watched except the ignored places. With zones the pixels inside them are compared
   (about 10 % of one Pi Zero core); without zones the cheaper whole-picture check is used.
-- **Zvuk**: camera microphone on/off and its sensitivity.
+- **Zvuk**: camera microphone on/off and its sensitivity, and **Reproduktor pro interkom**: the speaker for *Mluvit*,
+  independent of the output for music in *Média*. *Automaticky* prefers a connected Bluetooth speaker, then a USB
+  sound card. A paired Bluetooth speaker is connected when you start talking; pair a new one in *Média*.
+  **Vyzkoušet** plays a chime.
 - **Obraz** (full width): autofocus or manual focus, auto or manual exposure, brightness, contrast and
   mains frequency (50 Hz in Europe – prevents flicker under LED/fluorescent light). Changes apply to
   the camera immediately, already while dragging a slider, and again every time it starts. **Výchozí** resets them.
+  **Datum a čas v obraze** puts the date and time in a strip at the bottom of the picture itself: in the live
+  picture, snapshots, clips and recordings. It covers the bottom 5 %; motion detection still sees what is under it.
 - **Soubory**: recordings and snapshots, with download and delete.
 - **Nastavení kamery**: device, stream port, resolution, recording and preview frame rate, segment
   length, auto-delete after N days, folders, continuous recording.

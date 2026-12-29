@@ -16,8 +16,8 @@ permission answers `403` with `"perm"` naming it.
 
 ### Permissions
 
-`view_stream`, `console`, `modules`, `config`, `files`, `recording`, `snapshot`, `motion`, `cast`,
-`feeder`. The password session has all of them; ACL entries have a chosen subset.
+`view_stream`, `talk`, `console`, `modules`, `config`, `files`, `recording`, `snapshot`, `motion`,
+`cast`, `feeder`. The password session has all of them; ACL entries have a chosen subset.
 
 ## Public endpoints (no sign-in)
 
@@ -55,7 +55,7 @@ Frequently used methods:
 | Module | Methods |
 |---|---|
 | `fishfeeder` | `get_state`, `feed_now`, `stop_feeding`, `get_history`, `get_log`, `set_schedule`, `set_params`, `test_relay` |
-| `camera` | `get_status_info`, `get_mode`, `set_mode`, `toggle_mode`, `take_snapshot`, `save_clip`, `clip_status`, `start_recording`, `stop_recording`, `camera_controls`, `set_controls({"exposure": 200}, save)`, `apply_controls` |
+| `camera` | `get_status_info`, `get_mode`, `set_mode`, `toggle_mode`, `take_snapshot`, `save_clip`, `clip_status`, `start_recording`, `stop_recording`, `camera_controls`, `set_controls({"exposure": 200}, save)`, `apply_controls`, `speakers` (what the intercom can play on: `device` = the chosen one, empty for `automatic`, and `speakers` with `id`, `name`, `kind`, `connected`), `speaker_test` (plays a chime, returns the speaker's name) |
 | `media` | `playback_status`, `current_song`, `current_sink`, `set_volume`, `play_radio`, `play_file`, `queue_list`, `queue_add`, `browse`, `update_library`, `spotify_state`, `spotify_control`, `spotify_queue`, `spotify_engines`, `set_spotify_engine`, `soloist_install`, `set_soloist_key`, `bt_scan`, `bt_connect`, `set_cover`, `remove_cover` |
 | `utility` | `get_climate`, `get_climate_history`, `get_stats`, `get_history`, `get_throttle_advice`, `list_jobs`, `add_job` |
 | `storage` | `list_shares`, `add_share`, `list_smb_users`, `add_smb_user`, `scan_usb_drives`, `mount_drive` |
@@ -92,6 +92,7 @@ Fixed commands only – no free shell. Permission: `console`.
 | `GET /rpicore/snapshot` | the latest snapshot (`view_stream`) |
 | `POST /api/camera/mode` | `{"mode": "home\|away\|toggle"}` (`motion`) |
 | `POST /api/camera/snapshot`, `/api/camera/record/start`, `/record/stop` | snapshot, manual recording |
+| `POST /api/camera/talk?s=<id>` | intercom (`talk`): a piece of a voice for the speaker by the camera. The body is raw sound, signed 16-bit little-endian, 16 kHz, mono, at most 96,000 bytes; send the next piece when the answer to the previous one is here, and the last one with `&end=1`. `id` is new for every press of the button (8–64 letters, digits, `-`, `_`). `ready` in the answer says whether the speaker plays already; a Bluetooth one may need several seconds to connect. One voice plays at a time |
 | `GET /api/files?folder=<folder>` | file list (a clip is named after the moment it was triggered and starts 15 s before it, any other time is in the name: `_pre30`); `GET /api/files/download?path=…` (`&inline=1` to view, `&q=low` sends a recording in lower quality, without `Content-Length` and ending with the bytes `EC 8B "rpicore-end"`), `POST /api/files/delete` (`files`) |
 | `GET /api/media/cover?file=<path>` | the cover of a library song (uploaded or embedded) |
 | `POST /api/wol`, `GET /api/wol/devices` | Wake-on-LAN (`modules`) |

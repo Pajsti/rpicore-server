@@ -1,10 +1,13 @@
 """
 Smaller pictures for phones on mobile data: the same camera JPEGs compressed harder (about a quarter
 of the data, hard to tell on a phone). ffmpeg runs only while somebody watches or downloads.
+
+And continuous recording of pictures that went through RPIcore first.
 """
 from __future__ import annotations
 
 import contextlib
+import queue
 import subprocess
 import threading
 import time
@@ -46,6 +49,55 @@ def low_clip(path, wait: float = 12) -> Iterator[bytes]:
             proc.stdout.close()
             proc.wait()
         _clip_slot.release()
+
+
+class Segments:
+    """Continuous recording of pictures with the date and time in them. The ffmpeg that reads the camera
+    can't write them, so there is a second one; it encodes nothing, it only puts them into files."""
+
+    def __init__(self, log, pattern: str, seconds: int) -> None:
+        self._log = log
+        self._cmd = ["ffmpeg", "-loglevel", "error", "-f", "mjpeg", "-use_wallclock_as_timestamps", "1", "-i", "pipe:0",
+                     "-c", "copy", "-f", "segment", "-segment_time", str(seconds), "-reset_timestamps", "1",
+                     "-strftime", "1", pattern]
+        self._todo: queue.Queue = queue.Queue(maxsize=100)      # a slow SD card must not hold the camera up
+        self._closed = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="camera-segments")
+        self._thread.start()
+
+    def feed(self, jpeg: bytes) -> None:
+        with contextlib.suppress(queue.Full):
+            self._todo.put_nowait(jpeg)
+
+    def close(self) -> None:
+        self._closed.set()
+        with contextlib.suppress(queue.Full):
+            self._todo.put_nowait(b"")                          # wakes the thread up
+
+    def _run(self) -> None:
+        while not self._closed.is_set():
+            try:
+                self._session()
+            except OSError as exc:
+                self._log.warning("Recording: %s", exc)
+            self._closed.wait(10)                               # full disk: don't try all the time
+
+    def _session(self) -> None:
+        proc = subprocess.Popen(self._cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            while jpeg := self._todo.get():
+                proc.stdin.write(jpeg)
+                proc.stdin.flush()                              # its time in the file is the time it arrives
+        except OSError:
+            pass                                                # ffmpeg gave up, it says why
+        try:
+            said = proc.communicate(timeout=10)[1].decode(errors="replace").strip()
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            proc.kill()
+            proc.wait()
+            said = str(exc)
+        if said:
+            self._log.warning("Recording: %s", said[-300:])
 
 
 class LowStream:

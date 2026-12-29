@@ -15,6 +15,17 @@ in brackets.
 | USB DAC (Unitek Y-247A, C-Media) | the Pi's USB port | `modules.media.usb_dac` |
 | USB webcam | USB (through a hub, the Zero has one port) | `modules.camera.device` |
 
+### Speaker for the camera's intercom
+A webcam has a microphone but no speaker. *Mluvit* on the camera page plays on whatever sound output the Pi has:
+a Bluetooth speaker (leaves the USB port free), a USB sound card or HDMI. A sound card and the webcam together
+need a USB 2.0 hub (480 Mbit/s); behind a USB 1.1 hub (12 Mbit/s) the sound card stays silent while the camera runs.
+
+### Date and time in the picture
+RPIcore writes them straight into the camera's JPEG pictures without decoding them, which costs next to nothing.
+The camera has to put a restart marker after every row of blocks, as many USB webcams do. When it doesn't, the
+camera page says that the date can't be added; `preview_transcode: true` in `modules.camera` then lets ffmpeg
+encode the pictures again, at the price of a higher CPU load (continuous recording then stays without the date).
+
 ### Feeder relay
 Each feeding sends N pulses to the relay (default 2 pulses of 500 ms, 15 s apart, then a 2 s pause).
 **Krmítko › Hardware › Test relé** closes the relay for 0.5 s.
