@@ -282,6 +282,10 @@ class MediaTest(Checks):
             m.play()
         self.assertIn(("add", "a.mp3"), self.sent); self.assertEqual(self.sent[-1][0], "play")
 
+    def test_adding_to_the_queue_plays_nothing(self):
+        for state in ("stop", "pause", "play"):
+            m = self.module(status={"state": state}); m.queue_add("a.mp3"); self.assertEqual(self.sent, [("add", "a.mp3")])
+
     def test_stations(self):
         m = self.module(); m._config["radio_stations"] = [{"name": "Jazz", "url": "http://a/b"}]
         self.refused(m.play_radio, "Rock", text="v seznamu není"); self.assertEqual(self.sent, [])         # the queue is left alone
@@ -451,6 +455,33 @@ class OtherModulesTest(Checks):
         r = s.add_rule(" n ", "sensor.a", ">", "21,5", "event:x"); self.assertEqual((r["name"], float(r["value"])), ("n", 21.5))
         s._latest.update({"sensor.a": 5, "sensor.gone": 6})
         self.assertEqual(list(s.get_overview()), ["sensor.a"])
+
+    def test_rule_of_the_smart_home_runs_once(self):
+        now = 1_800_000_000.0; clock = mock.patch.object(SH.time, "time", lambda: now); clock.start(); self.addCleanup(clock.stop)
+        s = self.make(SH.SmartHomeModule); s.ha_call_service = mock.Mock(); fired = lambda: s._bus.names.count("smarthome.rule_fired")
+        done = lambda: s.ha_call_service.call_count
+        s.add_rule("fan", "sensor.t", ">", "28", "ha:switch/turn_on/switch.fan")
+        for value, after, runs in ((27, 0, 0), (29, 0, 1), (29, 61, 1), (30, 3600, 1), ("unavailable", 60, 1), (30, 60, 1), (27, 60, 1), (29, 1, 2),
+                                   (27, 10, 2), (29, 10, 2), (29, 60, 3)):       # the last three: it keeps crossing the limit, at most once a minute
+            now += after; s._check_rules("sensor.t", value); self.assertEqual((done(), fired()), (runs, runs), (value, after))
+        self.assertNotIn("state", s._config["rules"][0]); self.assertNotIn("last_fired", s._config["rules"][0])
+        # a restart isn't a reason to run it again, the condition that ends and starts is
+        s = self.make(SH.SmartHomeModule, {"rules": s._config["rules"]}); s.ha_call_service = mock.Mock()
+        now += 600; s._check_rules("sensor.t", 29); self.assertEqual(done(), 0)
+        s._check_rules("sensor.t", 20); s._check_rules("sensor.t", 29); self.assertEqual(done(), 1)
+        s.remove_rule(s._config["rules"][0]["id"]); s = self.make(SH.SmartHomeModule); self.assertEqual(s._held._runs, {})
+
+    def test_action_of_a_rule_that_fails_is_repeated(self):
+        now = 1_800_000_000.0; clock = mock.patch.object(SH.time, "time", lambda: now); clock.start(); self.addCleanup(clock.stop)
+        s = self.make(SH.SmartHomeModule); s.ha_call_service = mock.Mock(side_effect=RuntimeError("Home Assistant neodpovídá"))
+        s.add_rule("light", "sensor.dark", "==", "on", "ha:light/turn_on/light.a")
+        for after, tries in ((0, 1), (30, 1), (31, 2), (61, 3)):
+            now += after; s._check_rules("sensor.dark", "on"); self.assertEqual((s.ha_call_service.call_count, s._bus.names.count("smarthome.rule_fired")), (tries, 1))
+        s.ha_call_service.side_effect = None
+        for after, tries in ((61, 4), (61, 4), (3600, 4)):
+            now += after; s._check_rules("sensor.dark", "on"); self.assertEqual(s.ha_call_service.call_count, tries)
+        s.add_rule("lost", "sensor.b", "==", "unavailable", "event:lost")
+        s._check_rules("sensor.b", "unavailable"); self.assertIn("lost", s._bus.names)
 
     def test_what_home_assistant_says(self):
         s = self.make(SH.SmartHomeModule, {"ha": {"enabled": True, "url": "http://ha", "token": "t"}})

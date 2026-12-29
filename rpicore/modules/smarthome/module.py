@@ -23,6 +23,7 @@ from collections import deque
 from dataclasses import dataclass, field, asdict
 from typing import Any
 
+from rpicore.core.lastruns import LastRuns
 from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge, num
 
 DEFAULTS: dict[str, Any] = {
@@ -58,6 +59,8 @@ DEFAULTS: dict[str, Any] = {
     "history_size": 100,
 }
 
+NO_VALUE = (None, "", "unknown", "unavailable")      # what Home Assistant says while it has nothing to say
+
 
 # ── SmartHome rule dataclass ──────────────────────────────────────────────────
 
@@ -72,6 +75,7 @@ class SmartRule:
     enabled: bool = True
     last_fired: float = 0.0
     cooldown: float = 60.0
+    state: str = ""  # "" = the condition doesn't hold · "done" = it holds, the action has run · "failed" = the action will be repeated
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -105,11 +109,14 @@ class SmartHomeModule(BaseModule):
         self._history: dict[str, deque] = {}
         self._latest: dict[str, Any] = {}
 
-        # load rules
+        # load rules; those whose condition already held don't run again just because RPIcore restarted
+        self._held = LastRuns("smart-rules.json")
         self._rules: dict[str, SmartRule] = {}
         for r in self._config.get("rules", []):
             rule = SmartRule(**{k: v for k, v in r.items()
                                 if k in SmartRule.__dataclass_fields__})
+            rule.last_fired = self._held.get(rule.id)
+            rule.state = "done" if rule.last_fired else ""
             self._rules[rule.id] = rule
 
         # MQTT client (optional)
@@ -308,12 +315,17 @@ class SmartHomeModule(BaseModule):
     # ── smart rules ────────────────────────────────────────────────────────────
 
     def _check_rules(self, entity: str, value: Any) -> None:
-        for rule in self._rules.values():
+        """An action runs once when its condition starts to hold, and again only after it has stopped holding.
+        The cooldown is for a value that keeps crossing the limit."""
+        for rule in list(self._rules.values()):
             if not rule.enabled or rule.entity != entity:
                 continue
-            if time.time() - rule.last_fired < rule.cooldown:
-                continue
-            if self._evaluate(value, rule.operator, rule.value):
+            if value in NO_VALUE and str(rule.value) not in NO_VALUE:
+                continue        # Home Assistant is starting or has lost the device: nothing is known about the condition
+            if not self._evaluate(value, rule.operator, rule.value):
+                rule.state = ""
+                self._held.forget(rule.id)
+            elif rule.state != "done" and time.time() - rule.last_fired >= rule.cooldown:
                 self._fire_rule(rule, entity, value)
 
     def _evaluate(self, actual: Any, op: str, expected: Any) -> bool:
@@ -330,12 +342,14 @@ class SmartHomeModule(BaseModule):
         return False
 
     def _fire_rule(self, rule: SmartRule, entity: str, value: Any) -> None:
-        rule.last_fired = time.time()
-        self.log.info("SmartRule '%s' fired (%s %s %s = %s)",
-                      rule.name, entity, rule.operator, rule.value, value)
-        self._bus.emit("smarthome.rule_fired", {
-            "rule": rule.name, "entity": entity, "value": value
-        })
+        again = rule.state == "failed"          # announced already, only the action is repeated
+        rule.last_fired, rule.state = time.time(), "done"
+        if not again:
+            self.log.info("SmartRule '%s' fired (%s %s %s = %s)",
+                          rule.name, entity, rule.operator, rule.value, value)
+            self._bus.emit("smarthome.rule_fired", {
+                "rule": rule.name, "entity": entity, "value": value
+            })
         action = rule.action
         try:
             if action.startswith("ha:"):
@@ -355,7 +369,10 @@ class SmartHomeModule(BaseModule):
             else:
                 self.log.warning("Unknown smart action: %s", action)
         except Exception as exc:
-            self.log.error("SmartRule '%s' action failed: %s", rule.name, exc)
+            rule.state = "failed"
+            (self.log.debug if again else self.log.error)("SmartRule '%s' action failed, it will be repeated: %s", rule.name, exc)
+            return
+        self._held.set(rule.id, rule.last_fired)
 
     # ── rule management ────────────────────────────────────────────────────────
 
@@ -396,11 +413,12 @@ class SmartHomeModule(BaseModule):
 
     def remove_rule(self, rule_id: str) -> None:
         self._rules.pop(rule_id, None)
+        self._held.forget(rule_id)
         self._persist_rules()
 
     def _persist_rules(self) -> None:
         self._config["rules"] = [
-            {k: v for k, v in r.to_dict().items() if k != "last_fired"}
+            {k: v for k, v in r.to_dict().items() if k not in ("last_fired", "state")}
             for r in self._rules.values()
         ]
         self._persist("rules")

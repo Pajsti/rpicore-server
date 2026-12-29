@@ -44,6 +44,7 @@
 "Adresy, WLED a heslo": "Addresses, WLED and password",
 "Akce": "Action",
 "Akce musí být add nebo remove": "The action must be add or remove",
+"Akce se spustí jednou, když podmínka začne platit. Znovu až potom, co platit přestane a zase začne.": "The action runs once when the condition becomes true. It runs again only after the condition stops being true and becomes true again.",
 "Akce:": "Actions:",
 "Akce: gpio:set:18:HIGH · module:fishfeeder:feed_now · module:camera:start · camera:away · camera:home · camera:toggle · camera:clip · camera:clip:60 · event:emit:x · shell:příkaz": "Actions: gpio:set:18:HIGH · module:fishfeeder:feed_now · module:camera:start · camera:away · camera:home · camera:toggle · camera:clip · camera:clip:60 · event:emit:x · shell:command",
 "Akci zadej jako ha:light/turn_on/light.obyvak": "Enter the action as ha:light/turn_on/light.obyvak",

@@ -1128,11 +1128,8 @@ class MediaModule(BtReceiverMixin, BaseModule):
         self._cmd_play(self._mpd.play)
 
     def queue_add(self, path):
-        """Append a file or folder to the end of the play queue."""
+        """Append a file or folder to the end of the play queue. What plays goes on, silence stays silence."""
         self._cmd(self._mpd.add, path or "/")
-        st = self._cmd(self._mpd.status)
-        if st.get("state") != "play":
-            self._cmd_play(self._mpd.play)
 
     def play_list(self, paths, index=0):
         """Replace the queue with *paths* and start at *index* — so clicking a

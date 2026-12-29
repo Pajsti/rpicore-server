@@ -20,7 +20,8 @@ Other people can get their own access with limited rights; see **Přístup** bel
 - **Top bar**: page name, a heartbeat dot with the Pi's time (green when the server answers),
   the theme switch (system / light / dark) and sign-out.
 - **Bottom-left corner**: how long the Pi has been running (*Běží 3 h 12 min*).
-- **On a phone** the menu slides in from the left and the most used pages sit in a bottom bar.
+- **On a phone** the menu slides in from the left and the most used pages sit in a bottom bar
+  (at the left edge when the phone is turned sideways).
   Use "Add to home screen" (or *Instalovat aplikaci* in Chrome) to open the dashboard like an app.
 
 ### Colours and states
@@ -95,6 +96,7 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
   controls, volume. *Hraje do:* shows where the sound really goes.
 - **Fronta** (queue), **Internetová rádia** (add your own stream URL), **Knihovna** (the MPD music
   library with search; *Pokračovat knihovnou* keeps playing after the queue ends, *Náhodně* = shuffle).
+  Adding a song to the queue doesn't start playing, ▶ does.
   **Další** on the last song of the queue goes on with the next song of the library.
 - **Nastavení přehrávání** (fold-out): output (USB DAC, Bluetooth speaker), Bluetooth receiver (a phone
   plays to the Pi like to a Bluetooth speaker, see [audio-spotify.md](audio-spotify.md)), Spotify
@@ -106,7 +108,8 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
   single / double / triple press and hold actions. More rules and switches can use the same pin; switches
   on one pin must be wired the same way. The pin of the feeder's relay is refused here.
   A rule planned by time or interval doesn't run again just because RPIcore restarted.
-- **Chytrá domácnost**: Home Assistant and MQTT.
+- **Chytrá domácnost**: Home Assistant, MQTT and rules on the values of sensors and entities. The action of a rule
+  runs once when the condition starts to hold, and again only after it has stopped holding.
 - **Google Cast**: find Cast devices and send a URL, the camera or radio to them.
 
 ## Síť a služby
