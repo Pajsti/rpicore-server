@@ -1,4 +1,4 @@
-# Getting started – from an empty SD card to a running dashboard
+# Getting started
 
 This guide assumes nothing except a Raspberry Pi and a computer. It takes about 30–60 minutes,
 most of it waiting for downloads.
