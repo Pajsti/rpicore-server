@@ -246,7 +246,8 @@ class TalkRouteTest(unittest.TestCase):
 
     def test_refused(self):
         self.assertEqual(self.post(Origin="https://example.com")[0], 403)
-        self.assertEqual(self.post(body=bytes(100_001))[0], 413)
+        # Only the header: the server refuses without reading, and sound left unread may cut the connection before the answer.
+        self.assertEqual(self.post(body=b"", **{"Content-Length": "100001"})[0], 413)
         self.srv.peer = self.NET
         self.assertEqual(self.post()[0], 401)
         me = f"rpicore_sess={W._store.create(False)}"
