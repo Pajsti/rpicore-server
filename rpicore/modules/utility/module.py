@@ -24,6 +24,7 @@ import psutil
 
 from rpicore.core.lastruns import LastRuns
 from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge, num
+from rpicore.modules.utility.climate_log import ClimateLog
 
 DEFAULTS: dict[str, Any] = {
     "monitor_interval": 10,   # seconds between samples
@@ -115,11 +116,13 @@ class UtilityModule(BaseModule):
         # throttle state: module_name → timestamp when it was last auto-stopped
         self._throttled: dict[str, float] = {}
 
-        # klima: poslední měření + body po 5 min za 24 h (trend, min/max)
+        # klima: poslední měření + body po 5 min, které přežijí restart (~/.local/share/rpicore/climate.csv)
         self._climate: dict | None = None
         self._climate_err: str | None = None
-        self._climate_hist: list[tuple[float, float, float | None, float | None]] = []
-        self._climate_key: tuple[int, int] | None = None        # (bus, address) they were measured on
+        self._climate_log = ClimateLog()
+        self._climate_log_err: str | None = None
+        self._climate_key: tuple[int, int] | None = None        # (bus, address) it was measured on
+        self._climate_since = 0.0       # a trend compares only values of the same sensor
 
         for j in self._config.get("jobs", []):
             jb = CronJob(**{k: v for k, v in j.items()
@@ -196,6 +199,11 @@ class UtilityModule(BaseModule):
         from .bme280 import BME280
         sensor, key, fails = None, self._climate_key, 0
         self._climate_wake = threading.Event()
+        if not len(self._climate_log):
+            try:
+                self._climate_log.load(time.time())
+            except OSError as exc:
+                self.log.warning("Historie klimatu se nenačetla: %s", exc)
         while not self._stop.is_set():
             cfg = self._config["climate"]
             try:
@@ -205,9 +213,11 @@ class UtilityModule(BaseModule):
             if not cfg.get("enabled") or want != key:
                 if sensor is not None:
                     sensor.close(); sensor = None
+                if key is not None and want is not None and want != key:
+                    self._climate_since = time.time()
                 key, fails = want, 0
                 self._climate_key = want
-                self._climate, self._climate_err, self._climate_hist = None, None, []
+                self._climate, self._climate_err = None, None
             if cfg.get("enabled"):
                 try:
                     if want is None:
@@ -261,13 +271,16 @@ class UtilityModule(BaseModule):
              "pressure": round(p, 1) if p is not None else None}
         if alt > 0 and p is not None:
             d["pressure_sea"] = round(p * (1 - 0.0065 * alt / (t + 0.0065 * alt + 273.15)) ** -5.257, 1)
-        hist = self._climate_hist
-        while hist and not 0 <= now - hist[0][0] <= 86400 + 300:       # the module was stopped for a long time
-            hist.pop(0)
-        if not hist or now - hist[-1][0] >= 300:
-            hist.append((now, t, h, p))
-            del hist[:-288]
-        ago = next((x for x in hist if now - x[0] <= 3900), None)   # bod zhruba před hodinou
+        if self._climate_log.due(now):
+            try:
+                self._climate_log.add(now, t, h, p)
+                self._climate_log_err = None
+            except OSError as exc:
+                if str(exc) != self._climate_log_err:           # a full card: say it once, not every 5 minutes
+                    self._climate_log_err = str(exc)
+                    self.log.warning("Historie klimatu se neuložila: %s", exc)
+        hist = self._climate_log.rows(now - 86400, now)
+        ago = next((x for x in hist if now - x[0] <= 3900 and x[0] >= self._climate_since), None)   # bod zhruba před hodinou
         if ago and now - ago[0] >= 1800:
             d["trend"] = {"temperature": round(t - ago[1], 1),
                           "humidity": round(h - ago[2], 1) if h is not None and ago[2] is not None else None,
@@ -291,8 +304,19 @@ class UtilityModule(BaseModule):
 
     def get_climate_history(self) -> list[list]:
         """Body po 5 min za posledních 24 h: [ts, teplota, vlhkost, tlak]."""
-        return [[round(a), round(b, 2), None if c is None else round(c, 1), None if d is None else round(d, 1)]
-                for a, b, c, d in self._climate_hist]
+        now = time.time()
+        return [[round(t), *v] for t, *v in self._climate_log.rows(now - 86400, now)]
+
+    def climate_range(self, start: float | None = None, end: float | None = None, points: int = 300) -> dict:
+        """Úsek uložené historie (bez mezí celá), nejvýš *points* bodů: {"from", "to", "step", "points"}.
+        from = první měření vůbec, step = kolik sekund zastupuje jeden bod (delší úseky jsou zprůměrované)."""
+        now, first = time.time(), self._climate_log.first
+        a = float(start) if start is not None else first or now
+        b = float(end) if end is not None else now
+        if not (math.isfinite(a) and math.isfinite(b)):
+            raise ValueError("Neplatný úsek")
+        step, rows = self._climate_log.view(a, b, max(10, min(1000, int(points))))
+        return {"from": round(first) if first else None, "to": round(now), "step": step, "points": rows}
 
     # ── stats collection ───────────────────────────────────────────────────────
 

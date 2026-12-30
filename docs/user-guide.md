@@ -51,9 +51,12 @@ card instead. On a narrow screen (one column) nothing is shortened.
    use. Bars turn amber and red as values rise; a bar under the heading explains high load with a tip.
 2. **Klima** – the BME280 sensor: temperature, humidity (with comfort note) and pressure (also
    converted to sea level). The **Hodnoty / Grafy** switch in the card header shows either the
-   current values or three charts (temperature, humidity, pressure) over **6 h** or **24 h**.
-   Hover over a chart to read all three values for that moment. The Pi keeps history only since its
-   last start, so charts fill up over the day.
+   current values or three charts (temperature, humidity, pressure) over **6 h**,
+   **24 h** or **Jiné** (any other part of the stored history). Hover over a chart to read all three
+   values for that moment. With **Jiné** the slider under the charts moves the visible part in time
+   and **Délka úseku** changes how much is visible, from 3 hours to everything. A point is saved every
+   5 minutes to `~/.local/share/rpicore/climate.csv` and kept for up to three years; long ranges show
+   averages.
 3. **Krmítko** – state, next and last feeding, **Nakrmit teď** (asks for confirmation).
 4. **Kamera** – the latest snapshot, or a note when the camera sends no picture (e.g. in *Doma* mode).
 5. **Média** – what is playing, with the cover. With Spotify Connect the cover comes from Spotify;
@@ -98,7 +101,10 @@ card instead. On a narrow screen (one column) nothing is shortened.
   itself, in snapshots, clips and recordings. Motion detection still sees what is under it.
 - **Soubory**: recordings and snapshots, with download and delete.
 - **Nastavení kamery**: device, stream port, resolution, recording and preview frame rate, segment
-  length, auto-delete after N days, folders, continuous recording.
+  length, auto-delete after N days, folders, continuous recording. A resolution above 640×480 can
+  freeze a Pi with little memory (Pi Zero 2 W), so try it only when you can unplug the Pi. If the Pi
+  restarts by itself within the first hour, or memory runs out, the camera goes back to 640×480 and
+  says so under the live picture.
 
 ### Média
 See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.

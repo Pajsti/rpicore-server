@@ -80,7 +80,7 @@ modules:
   camera:
     auto_start: false
     device: 0
-    resolution: [640, 480]   # Pi Zero 2W safe default — 720p causes thermal shutdown
+    resolution: [640, 480]   # Pi Zero 2 W: 720p ho dřív zamrazilo; když se to stane znovu, kamera se vrátí sem
     fps: 15                  # 30fps on Pi Zero = 100% CPU → crash
     prefer_mjpeg: true
     stream_port: 8080

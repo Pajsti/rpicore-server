@@ -49,6 +49,7 @@ from typing import Any
 from rpicore.core.http_server import BoundedServer
 from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, deep_merge, num
 from rpicore.modules.camera.intercom import Intercom, check_device
+from rpicore.modules.camera.high_res import SAFE, HighRes, small_pi
 from rpicore.modules.camera.saver import LowStream, Segments
 from rpicore.modules.camera.stamp import Stamp
 from rpicore.modules.camera.zones import ZoneDetector, clean_zones
@@ -56,7 +57,7 @@ from rpicore.modules.camera.zones import ZoneDetector, clean_zones
 DEFAULTS: dict[str, Any] = {
     "device":        0,
     # 640x480: on a Pi Zero 2 W a USB webcam at 720p froze the whole Pi
-    # within ~30 s (hardware watchdog reset); 640x480 runs stable.
+    # within ~30 s (hardware watchdog reset); 640x480 runs stable. See high_res.py.
     "resolution":    [640, 480],
     "fps":           30,
     "preview_fps":   15,
@@ -119,6 +120,7 @@ DEFAULTS: dict[str, Any] = {
 }
 
 _MAX_BUF = 8 * 1024 * 1024
+_MAX_RING = 24 * 1024 * 1024    # what a small Pi may keep of the seconds before a clip
 STREAM_BUF = 96 * 1024      # socket buffer of the live stream (one or two frames)
 STALE_S = 10                # a picture older than this is from before the camera was unplugged
 _NO_PICTURE = "Kamera teď nemá obraz (režim Doma nebo nepřipojená)"
@@ -277,6 +279,9 @@ class CameraModule(BaseModule):
         self._ctl_lock                      = threading.Lock()
         self._ctl_ranges: dict              = {}     # controls the camera has (name -> min/max)
         self._ring: collections.deque       = collections.deque()   # (t, jpeg)
+        self._ring_bytes                    = 0
+        self._ring_max                      = _MAX_RING if small_pi() else float("inf")
+        self._high_res                      = HighRes()
         self._ring_last: float              = 0.0
         self._clip_lock                     = threading.Lock()
         self._clip_q: queue.Queue | None    = None
@@ -368,6 +373,7 @@ class CameraModule(BaseModule):
         with self._stamp_lock:
             self._stamp_last = None, b""
         self._ring.clear()
+        self._ring_bytes = 0
         self._aring.clear()
 
     # ── HTTP server ────────────────────────────────────────────────────────────
@@ -578,6 +584,8 @@ class CameraModule(BaseModule):
         except Exception as e:
             self.log.warning("Camera controls not applied: %s", e)
 
+        if not self._high_res.begin(tuple(self._config.get("resolution", SAFE))):
+            self._lower_resolution("the Pi restarted by itself")
         cmd, rec_path = self._build_cmd()
         self._current_rec = rec_path
         segments = None
@@ -604,6 +612,7 @@ class CameraModule(BaseModule):
         self._threads.append(stderr_t)
 
         buf = b""
+        seen = 0                           # this much of buf has no end of a frame
         frames = 0
         before = None                      # the frame before this one
         # After an unclean restart the webcam may accept ffmpeg but send nothing usable: ffmpeg then
@@ -633,15 +642,19 @@ class CameraModule(BaseModule):
                 break
             buf += chunk
             if len(buf) > _MAX_BUF:
-                buf = b""
+                buf, seen = b"", 0
                 continue
+            if self._high_res.too_much():
+                self._lower_resolution("memory is running out")
+                break
             while True:
                 s = buf.find(b"\xff\xd8")
-                e = buf.find(b"\xff\xd9", s + 2) if s != -1 else -1
+                e = buf.find(b"\xff\xd9", max(s + 2, seen)) if s != -1 else -1
                 if s == -1 or e == -1:
+                    seen = max(0, len(buf) - 1)
                     break
                 frame = buf[s:e+2]
-                buf = buf[e+2:]
+                buf, seen = buf[e+2:], 0
                 with self._lock:
                     self._latest_jpeg = frame
                     self._last_frame_time = time.monotonic()
@@ -668,9 +681,15 @@ class CameraModule(BaseModule):
             self._stalls += 1              # ffmpeg gave up at once (camera busy or broken): try it less and less often
         self._stop_zones()
         self._kill_ffmpeg()
+        self._high_res.end()
         if segments:
             segments.close()
         self._current_rec = None
+
+    def _lower_resolution(self, why: str) -> None:
+        self.log.error("%sx%s was too much (%s), going back to %dx%d", *self._config["resolution"], why, *SAFE)
+        self._config["resolution"] = list(SAFE)
+        self._persist("resolution")
 
     def _kill_ffmpeg(self) -> None:
         with self._proc_lock:
@@ -773,9 +792,11 @@ class CameraModule(BaseModule):
             return                      # sample down to clips.fps
         self._ring_last = now
         self._ring.append((now, frame))
+        self._ring_bytes += len(frame)
         pre = float(c["pre_seconds"])
-        while self._ring and now - self._ring[0][0] > pre:
-            self._ring.popleft()
+        # A higher resolution makes the frames bigger: rather fewer seconds before a clip than no memory left.
+        while self._ring and (now - self._ring[0][0] > pre or self._ring_bytes > self._ring_max):
+            self._ring_bytes -= len(self._ring.popleft()[1])
         q = self._clip_q
         if q is not None:
             q.put((now, frame))
@@ -1297,6 +1318,7 @@ class CameraModule(BaseModule):
         base.update({
             "mode":           self._mode,
             "resolution":     f"{w}x{h}",
+            "resolution_note": self._high_res.note(),
             "fps":            self._config.get("fps", 15),
             "preview_fps":    self._config.get("preview_fps", 5),
             "stream_port":    self._config.get("stream_port", 8080),

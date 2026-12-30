@@ -122,7 +122,7 @@ or dark mode. Green means running or in order, red only an error.
 
 | Page | What you can do |
 |---|---|
-| **Přehled** | CPU / temperature / RAM / disk, room climate (values or 6 h / 24 h graphs), feeder, camera, now playing |
+| **Přehled** | CPU / temperature / RAM / disk, room climate (values or graphs of 6 h, 24 h or any part of the stored history), feeder, camera, now playing |
 | **Krmítko** | feed now, daily or N-day feeding plan, pulse timing, relay test, history, log |
 | **Kamera** | live view, Pryč/Doma mode, motion clips, microphone and intercom, date and time in the picture, focus / exposure / brightness, recordings |
 | **Média** | player with covers (also for Spotify), queue, radio, library, outputs, Spotify Connect engine, Bluetooth receiver (phone → Pi) |

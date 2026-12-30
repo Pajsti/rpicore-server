@@ -86,7 +86,7 @@ Frequently used methods:
 | `fishfeeder` | `get_state`, `feed_now`, `stop_feeding`, `get_history`, `get_log`, `set_schedule`, `set_params`, `test_relay` |
 | `camera` | `get_status_info`, `get_mode`, `set_mode`, `toggle_mode`, `take_snapshot`, `save_clip`, `clip_status`, `start_recording`, `stop_recording`, `camera_controls`, `set_controls({"exposure": 200}, save)`, `apply_controls`, `speakers` (what the intercom can play on: `device` = the chosen one, empty for `automatic`, and `speakers` with `id`, `name`, `kind`, `connected`), `speaker_test` (plays a chime, returns the speaker's name) |
 | `media` | `playback_status`, `current_song`, `current_sink`, `set_volume`, `play_radio`, `play_file`, `queue_list`, `queue_add`, `browse`, `update_library`, `spotify_state`, `spotify_control`, `spotify_queue`, `spotify_engines`, `set_spotify_engine`, `soloist_install`, `set_soloist_key`, `bt_scan`, `bt_connect`, `set_cover`, `remove_cover` |
-| `utility` | `get_climate`, `get_climate_history`, `get_stats`, `get_history`, `get_throttle_advice`, `list_jobs`, `add_job` |
+| `utility` | `get_climate`, `get_climate_history` (24 h), `climate_range(start, end, points)` (any part of the stored history, times in Unix seconds), `get_stats`, `get_history`, `get_throttle_advice`, `list_jobs`, `add_job` |
 | `storage` | `list_shares`, `add_share`, `list_smb_users`, `add_smb_user`, `scan_usb_drives`, `mount_drive` |
 | `network` | `pihole_status`, `pihole_enable`, `pihole_disable`, `pihole_gravity_update`, `generate_vpn_peer` |
 | `automation` | `list_rules`, `add_rule(name, trigger, action, match)`, `update_rule(id, name, trigger, action, match)`, `remove_rule`, `toggle_rule`, `rule_commands`, `list_switches`, `gpio_read`, `gpio_write` |

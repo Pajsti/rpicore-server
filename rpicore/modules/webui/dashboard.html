@@ -421,7 +421,8 @@ details.more[open]>summary .chev{transform:rotate(180deg)}
 .mode-sw.xs button{height:24px;padding:0 10px;font-size:12px;border-radius:7px}
 .clg-top{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
 .clg-note{font-size:12px;color:var(--muted)}
-.clg-plots{position:relative}
+.clg-plots{position:relative;user-select:none;-webkit-user-select:none}
+.clg-top .mode-sw{grid-template-columns:repeat(3,auto)}
 .clg-row{padding-top:8px}
 .clg-row+.clg-row{border-top:1px solid var(--line);margin-top:6px}
 .clg-h{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--muted)}
@@ -441,6 +442,12 @@ details.more[open]>summary .chev{transform:rotate(180deg)}
 .clg-tip span{display:flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
 .clg-tip .clg-dot{width:8px;height:8px}
 .clg-tip[hidden]{display:none}
+.clg-ctl{display:grid;gap:4px;margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
+.clg-ctl .row{flex-wrap:nowrap;gap:8px}
+.clg-ctl .row b{flex:1;text-align:center;font-size:13px;font-variant-numeric:tabular-nums}
+.clg-ctl label{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
+.clg-ctl input:disabled{opacity:.45}
+#clg-prev svg{transform:rotate(90deg)}#clg-next svg{transform:rotate(-90deg)}
 
 /* ── sidebar footer = uptime only; equal-height dashboard cards ── */
 #sb-hb{display:none}
@@ -997,14 +1004,53 @@ function climateWidget(){
     </div>`:err||'<div class="empty">Čekám na první měření…</div>'}${c.ts?err:''}</section>`;
 }
 // ── Klima: switch between values and 24h graphs ──
-const CLH={data:[],at:0,busy:false,range:+(localStorage.getItem('rpicore-clim-range')||24)};
+// range: 6 or 24 hours back from now, 'x' = the part of the stored history picked by the sliders
+const CLH={data:[],at:0,busy:false,range:localStorage.getItem('rpicore-clim-range')==='x'?'x':+(localStorage.getItem('rpicore-clim-range')||24)};
+// h = length in hours (0 = everything), end = null while it follows the present; a,b,step,pts = the part that is loaded
+const CLX={h:+(localStorage.getItem('rpicore-clim-len')||72),end:null,from:null,a:0,b:0,step:300,pts:[],at:0,busy:false,err:''};
+const CLX_LEN=[3,6,12,24,48,72,168,336,720,2160,4380,8760];
 function climView(){try{return hasPerm('read:utility')&&localStorage.getItem('rpicore-clim-view')||'values';}catch(e){return 'values';}}
 function climSwitch(){const v=climView();
   return !hasPerm('read:utility')?'':`<div class="ch-act"><div class="mode-sw sm" role="group" aria-label="Zobrazení klimatu">
     <button class="${v==='values'?'on':''}" aria-pressed="${v==='values'}" onclick="setClimView('values')">Hodnoty</button>
     <button class="${v==='graph'?'on':''}" aria-pressed="${v==='graph'}" onclick="setClimView('graph')">Grafy</button></div></div>`;}
 function setClimView(v){try{localStorage.setItem('rpicore-clim-view',v);}catch(e){}const ce=$('#d-climate');if(ce)ce.dataset.k='';renderClimate();}
-function setClimRange(h){CLH.range=h;try{localStorage.setItem('rpicore-clim-range',h);}catch(e){}drawClimGraphs();}
+function setClimRange(h){CLH.range=h;try{localStorage.setItem('rpicore-clim-range',h);}catch(e){}drawClimGraphs();if(h==='x')climLoad();}
+function climLens(){const span=(srvNow()-(CLX.from||srvNow()))/3600;return [...CLX_LEN.filter(h=>h<span),0];}
+function climWin(){
+  if(CLH.range!=='x'){const t1=srvNow();return {t0:t1-CLH.range*3600,t1,step:300,pts:CLH.data};}
+  const now=srvNow(),from=Math.min(CLX.from||now,now-3600),len=climLens().includes(CLX.h)&&CLX.h?CLX.h*3600:now-from;
+  const t1=CLX.end==null?now:Math.min(now,Math.max(from+len,CLX.end));
+  return {t0:t1-len,t1,from,now,len,step:CLX.step,pts:CLX.pts};
+}
+// Loads three times the visible length, so there is something to show while the slider moves.
+async function climLoad(){
+  if(CLX.busy||CLH.range!=='x')return;
+  CLX.busy=true;
+  try{for(;;){
+    if(CLX.from==null){const r=await API.call('utility','climate_range',[null,null,10]);
+      if(!r.ok){CLX.err=r.error||'?';break;}
+      CLX.from=r.result.from||r.result.to;}
+    const w=climWin(),a=Math.max(w.from,w.t0-w.len),b=Math.min(w.now,w.t1+w.len);
+    if(w.t0>=CLX.a-1&&w.t1<=CLX.b+300&&CLX.len===Math.round(w.len/3600)&&Date.now()-CLX.at<60000)break;
+    const r=await API.call('utility','climate_range',[Math.floor(a),Math.ceil(b)+1,900]);
+    if(!r.ok){CLX.err=r.error||'?';break;}
+    Object.assign(CLX,{a,b,len:Math.round(w.len/3600),step:r.result.step,pts:r.result.points,from:r.result.from||r.result.to,at:Date.now(),err:''});
+    drawClimGraphs();
+  }}finally{CLX.busy=false;}
+  if(CLX.err)drawClimGraphs();
+}
+function climMove(end){const w=climWin();CLX.end=end>=w.now-150?null:Math.max(w.from+w.len,end);drawClimGraphs();climLoad();}
+function climLen(i){
+  const w=climWin(),mid=(w.t0+w.t1)/2;
+  CLX.h=climLens()[i];try{localStorage.setItem('rpicore-clim-len',CLX.h);}catch(e){}
+  if(CLX.end!=null)return climMove(mid+climWin().len/2);      // the middle stays where it was
+  drawClimGraphs();climLoad();
+}
+const climDay=t=>new Date(t*1000).toLocaleDateString(RPI_LOC,{day:'numeric',month:'numeric'});
+const climHM=t=>{const d=new Date(t*1000);return d.getHours()+':'+String(d.getMinutes()).padStart(2,'0');};
+const climDT=t=>climDay(t)+' '+climHM(t);
+const climSpan=h=>!h?'celá historie':h<24?h+' h':h<48?'1 den':h<120?h/24+' dny':h<720?h/24+' dní':h<8760?{720:'30 dní',2160:'3 měsíce',4380:'půl roku'}[h]:'1 rok';
 function renderClimate(){
   const ce=$('#d-climate');if(!ce)return;
   const c=S.climate,graph=climView()==='graph'&&c&&c.ts;
@@ -1012,7 +1058,8 @@ function renderClimate(){
   if(graph&&ce.dataset.k===key&&$('#clg')){const tmp=document.createElement('div');tmp.innerHTML=climateWidget();
     const ns=tmp.querySelector('#clim-sub');if(ns)$('#clim-sub').innerHTML=ns.innerHTML;}
   else{ce.innerHTML=climateWidget();ce.dataset.k=key;if(graph)drawClimGraphs();}
-  if(graph&&Date.now()-CLH.at>60000&&!CLH.busy){CLH.busy=true;
+  if(graph&&CLH.range==='x'){if(Date.now()-CLX.at>60000&&!CLX.drag)climLoad();}
+  else if(graph&&Date.now()-CLH.at>60000&&!CLH.busy){CLH.busy=true;
     API.call('utility','get_climate_history').then(r=>{if(r&&r.ok){CLH.data=r.result||[];CLH.at=Date.now();drawClimGraphs();}}).finally(()=>{CLH.busy=false;});}
 }
 const CLS=[
@@ -1024,18 +1071,31 @@ function niceStep(span){const raw=span/3,p=10**Math.floor(Math.log10(raw)),m=raw
 function drawClimGraphs(){
   const box=$('#clg');if(!box)return;
   const W=Math.max(280,box.clientWidth||600),H=124,L=46,R=10,T=10,B=24,pw=W-L-R,ph=H-T-B;
-  const t1=srvNow(),t0=t1-CLH.range*3600;
-  const pts=CLH.data.filter(p=>p[0]>=t0);
+  const own=CLH.range==='x',win=climWin(),{t0,t1,step}=win;
+  const pts=win.pts.filter(p=>p[0]>=t0&&p[0]<=t1),gap=Math.max(900,3*step);
   const X=t=>L+(t-t0)/(t1-t0)*pw;
   const fmtN=nf;
-  const hh=t=>{const d=new Date(t*1000);return d.getHours()+':'+String(d.getMinutes()).padStart(2,'0');};
-  // hour ticks on the clock
-  const stepH=CLH.range<=6?1:W<560?6:3,ticks=[];
-  const d0=new Date(t0*1000);d0.setMinutes(0,0,0);while(d0.getTime()/1000<t0+600||d0.getHours()%stepH)d0.setTime(d0.getTime()+3600e3);
-  for(let d=new Date(d0);d.getTime()/1000<=t1;d=new Date(d.getTime()+stepH*3600e3))ticks.push(d.getTime()/1000);
+  const hh=climHM;
+  const ticks=[],hours=(t1-t0)/3600,room=Math.max(2,Math.floor(pw/58));
+  if(hours/12<=room){
+    // hour ticks on the clock; over more days midnight shows the date
+    const stepH=!own?(CLH.range<=6?1:W<560?6:3):[1,2,3,6,12].find(s=>hours/s<=room)||12;
+    const d=new Date(t0*1000);d.setMinutes(0,0,0);
+    for(;d.getTime()/1000<=t1;d.setTime(d.getTime()+3600e3))
+      if(d.getTime()/1000>=t0+(own?0:600)&&d.getHours()%stepH===0)ticks.push([d.getTime()/1000,own&&d.getHours()===0]);
+  }else{
+    // days; counted from a fixed one, so that they don't jump when the window moves
+    const stepD=[1,2,3,7,14,30,60,90].find(s=>hours/24/s<=room)||180,d=new Date(t0*1000);d.setHours(0,0,0,0);
+    for(;d.getTime()/1000<=t1;d.setDate(d.getDate()+1))
+      if(d.getTime()/1000>=t0&&Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/864e5%stepD===0)ticks.push([d.getTime()/1000,true]);
+  }
+  const loaded=own?CLX.at:CLH.at;
+  const note=own&&CLX.err?'Historii se nepodařilo načíst.':!pts.length?(loaded&&!(own&&CLX.busy)?'Za tento úsek zatím nejsou data.':'Načítám historii…')
+    :own?(step>300?`Průměry po ${step<7200?step/60+' min':nf(step/3600,0,1)+' h'}.`:'Měření každých 5 min.')
+    :pts[0][0]-t0>1800?`Data od ${hh(pts[0][0])}, měření každých 5 min.`:'Měření každých 5 min.';
   const ranges=`<div class="clg-top"><div class="mode-sw xs" role="group" aria-label="Rozsah grafu">
-    ${[6,24].map(h=>`<button class="${CLH.range===h?'on':''}" aria-pressed="${CLH.range===h}" onclick="setClimRange(${h})">${h} h</button>`).join('')}</div>
-    <span class="clg-note">${!pts.length?(CLH.at?'Za tento úsek zatím nejsou data.':'Načítám historii…'):pts[0][0]-t0>1800?`Data od ${hh(pts[0][0])}, měření každých 5 min.`:'Měření každých 5 min.'}</span></div>`;
+    ${[6,24,'x'].map(h=>`<button class="${CLH.range===h?'on':''}" aria-pressed="${CLH.range===h}" onclick="setClimRange(${h==='x'?"'x'":h})">${h==='x'?'Jiné':h+' h'}</button>`).join('')}</div>
+    <span class="clg-note">${note}</span></div>`;
   const charts=CLS.map(S_=>{
     const vals=pts.map(p=>p[S_.k]).filter(v=>v!=null);
     const cur=vals.length?vals[vals.length-1]:null;
@@ -1046,12 +1106,12 @@ function drawClimGraphs(){
       const st=niceStep(hi-lo);lo=Math.floor(lo/st)*st;hi=Math.ceil(hi/st)*st;
       const Y=v=>T+(1-(v-lo)/(hi-lo))*ph,dd=st<1?1:0;
       for(let v=lo;v<=hi+st/2;v+=st)svg+=`<line class="g" x1="${L}" x2="${L+pw}" y1="${Y(v)}" y2="${Y(v)}"/><text class="yl" x="${L-8}" y="${Y(v)+4}" text-anchor="end">${fmtN(v,dd)}</text>`;
-      ticks.forEach(t=>{svg+=`<line class="g v" x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${T+ph}"/><text class="xl" x="${X(t)}" y="${H-6}" text-anchor="middle">${hh(t)}</text>`;});
+      ticks.forEach(([t,day])=>{svg+=`<line class="g v" x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${T+ph}"/><text class="xl" x="${X(t)}" y="${H-6}" text-anchor="middle">${day?climDay(t):hh(t)}</text>`;});
       let d='',prev=null,area='',seg=[];
       const flush=()=>{if(seg.length>1)area+=`M${seg[0][0]},${T+ph}L${seg.map(q=>q.join(',')).join('L')}L${seg[seg.length-1][0]},${T+ph}Z`;seg=[];};
       for(const p of pts){if(p[S_.k]==null){prev=null;flush();continue;}
         const x=X(p[0]).toFixed(1),y=Y(p[S_.k]).toFixed(1);
-        if(!(prev&&p[0]-prev<900)){flush();d+='M';}else d+='L';d+=x+','+y;seg.push([x,y]);prev=p[0];}
+        if(!(prev&&p[0]-prev<gap)){flush();d+='M';}else d+='L';d+=x+','+y;seg.push([x,y]);prev=p[0];}
       flush();
       svg+=`<path class="ar ${S_.cls}" d="${area}"/><path class="ln ${S_.cls}" d="${d}"/>`;
       const lp=pts[pts.length-1];if(lp&&lp[S_.k]!=null)svg+=`<circle class="pt ${S_.cls}" cx="${X(lp[0])}" cy="${Y(lp[S_.k])}" r="4"/>`;
@@ -1059,7 +1119,26 @@ function drawClimGraphs(){
     svg+=`<line class="cx" x1="0" x2="0" y1="${T}" y2="${T+ph}" visibility="hidden"/></svg>`;
     return `<div class="clg-row"><div class="clg-h"><span class="clg-dot ${S_.cls}"></span>${S_.name}<b>${cur==null?'—':fmtN(cur,S_.d)} ${S_.unit}</b></div>${svg}</div>`;
   }).join('');
-  box.innerHTML=ranges+`<div class="clg-plots" data-l="${L}" data-pw="${pw}" data-t0="${t0}" data-t1="${t1}">${charts}<div class="clg-tip" hidden></div></div>`;
+  const plots=`<div class="clg-plots" data-l="${L}" data-pw="${pw}" data-t0="${t0}" data-t1="${t1}">${charts}<div class="clg-tip" hidden></div></div>`;
+  // The sliders stay in place: replacing one while it's being dragged would drop it.
+  if(own&&$('#clg-ctl')){box.querySelector('.clg-top').outerHTML=ranges;box.querySelector('.clg-plots').outerHTML=plots;}
+  else box.innerHTML=ranges+plots+(own?climCtl():'');
+  if(own)climCtlSync(win);
+}
+function climCtl(){return `<div class="clg-ctl" id="clg-ctl">
+  <div class="row"><button class="btn sm ic" id="clg-prev" onclick="climStep(-1)" aria-label="Dřív" title="Dřív">${icon('chev')}</button><b id="clg-when" translate="no"></b><button class="btn sm ic" id="clg-next" onclick="climStep(1)" aria-label="Později" title="Později">${icon('chev')}</button></div>
+  <input type="range" id="clg-pos" min="0" step="1" aria-label="Posun v čase" oninput="CLX.drag=true;climPos(this)" onchange="CLX.drag=false;climPos(this)">
+  <label for="clg-len"><span>Délka úseku</span><span id="clg-len-v"></span></label>
+  <input type="range" id="clg-len" min="0" step="1" oninput="CLX.drag=true;climLen(+this.value)" onchange="CLX.drag=false;climLen(+this.value)"></div>`;}
+function climPos(e){const w=climWin();climMove(+e.value>=+e.max?w.now:w.from+w.len+e.value*300);}
+function climStep(d){const w=climWin();climMove(w.t1+d*w.len/2);}
+function climCtlSync(w){
+  const pos=$('#clg-pos'),len=$('#clg-len'),lens=climLens(),n=Math.max(0,Math.ceil((w.now-w.from-w.len)/300)),i=lens.includes(CLX.h)?lens.indexOf(CLX.h):lens.length-1;
+  pos.max=n||1;pos.value=CLX.end==null||!n?pos.max:Math.round((w.t1-w.from-w.len)/300);pos.disabled=!n;
+  $('#clg-prev').disabled=!n||w.t0<=w.from+1;$('#clg-next').disabled=CLX.end==null;
+  len.max=Math.max(1,lens.length-1);len.value=lens.length>1?i:1;len.disabled=lens.length<2;
+  $('#clg-when').textContent=climDT(w.t0)+' – '+climDT(w.t1);pos.setAttribute('aria-valuetext',$('#clg-when').textContent);
+  $('#clg-len-v').textContent=climSpan(lens[i]);len.setAttribute('aria-valuetext',climSpan(lens[i]));
 }
 document.addEventListener('pointermove',e=>{
   const pl=e.target.closest&&e.target.closest('.clg-plots');
@@ -1069,15 +1148,14 @@ document.addEventListener('pointermove',e=>{
   if(!pl)return hide();
   const svg=pl.querySelector('svg'),r=svg.getBoundingClientRect(),vb=svg.viewBox.baseVal,sc=vb.width/r.width;
   const x=(e.clientX-r.left)*sc,L=+pl.dataset.l,pw=+pl.dataset.pw,t0=+pl.dataset.t0,t1=+pl.dataset.t1;
-  const pts=CLH.data.filter(p=>p[0]>=t0);
+  const win=climWin(),pts=win.pts.filter(p=>p[0]>=t0&&p[0]<=t1);
   if(x<L||x>L+pw||!pts.length)return hide();
   const t=t0+(x-L)/pw*(t1-t0);let b=pts[0];for(const p of pts)if(Math.abs(p[0]-t)<Math.abs(b[0]-t))b=p;
-  if(Math.abs(b[0]-t)>1200)return hide();
+  if(Math.abs(b[0]-t)>Math.max(1200,win.step*1.5))return hide();
   const bx=L+(b[0]-t0)/(t1-t0)*pw;
   lines.forEach(l=>{l.setAttribute('x1',bx);l.setAttribute('x2',bx);l.setAttribute('visibility','visible');});
   const f=(v,d)=>v==null?'—':nf(v,d);
-  const dt=new Date(b[0]*1000);
-  tip.innerHTML=`<b>${dt.getHours()}:${String(dt.getMinutes()).padStart(2,'0')}</b><span><i class="clg-dot t"></i>${f(b[1],1)} °C</span><span><i class="clg-dot h"></i>${f(b[2],0)} %</span><span><i class="clg-dot p"></i>${f(b[3],0)} hPa</span>`;
+  tip.innerHTML=`<b>${CLH.range!=='x'?climHM(b[0]):win.step>=86400?climDay(b[0]):climDT(b[0])}</b><span><i class="clg-dot t"></i>${f(b[1],1)} °C</span><span><i class="clg-dot h"></i>${f(b[2],0)} %</span><span><i class="clg-dot p"></i>${f(b[3],0)} hPa</span>`;
   tip.hidden=false;
   const pr=pl.getBoundingClientRect(),px=bx/sc,tw=tip.offsetWidth;
   tip.style.left=(px+12+tw>pr.width?px-tw-12:px+12)+'px';
@@ -1304,6 +1382,7 @@ PAGES.camera=async el=>{
         ${hasPerm('admin')&&_camStamp?`<button class="btn ${_camStamp.live?'ok':''}" id="ts-live" aria-pressed="${!!_camStamp.live}" onclick="camLiveStamp(this)" title="Štítek vlevo dole v živém obraze. Snímky a záznamy se nastavují zvlášť v kartě Obraz.">${icon('clock')}Čas v obraze</button>`:''}
       </div>
       <div class="tiny muted" style="margin-top:10px">${esc(info.resolution||res)} · ${esc(info.fps||fps)} fps · náhled ${esc(info.preview_fps||pfps)} fps${info.motion_count?` · pohyb ${info.motion_count}×`:''}</div>
+      ${info.resolution_note?`<div class="note warn" style="margin-top:8px">${esc(info.resolution_note)}</div>`:''}
     </section>`;
     liveCard=_camCard(mode,info);
   } else if(!running) liveCard=`<section class="card"><div class="cam"><div class="cam-msg">${icon('camera')}Kamera není spuštěná</div></div></section>`;
@@ -1336,7 +1415,7 @@ PAGES.camera=async el=>{
       <div class="fg">
         ${fld('Zařízení (/dev/videoX)',inp('cam-dev',cfg.device??0,'type="number" min="0" inputmode="numeric"'))}
         ${fld('Port streamu',inp('cam-port',cfg.stream_port??8080,'type="number" min="1" max="65535" inputmode="numeric"'))}
-        ${fld('Rozlišení',sel('cam-res',[['640x480','640×480 (doporučeno)'],['1280x720','1280×720 HD'],['1920x1080','1920×1080 Full HD']],res,true),'Na Pi Zero 2 W vyšší rozlišení RPi shazuje.')}
+        ${fld('Rozlišení',sel('cam-res',[['640x480','640×480 (doporučeno)'],['1280x720','1280×720 HD'],['1920x1080','1920×1080 Full HD']],res,true),'Na Pi Zero 2 W může vyšší rozlišení Pi zamrazit, zkoušej ho jen doma. Když se to stane, kamera se sama vrátí na 640×480.')}
         ${fld('FPS záznamu',sel('cam-fps',[10,15,20,25,30],fps,true))}
         ${fld('FPS náhledu',sel('cam-pfps',[2,3,5,10,15],pfps,true),'Méně = nižší zátěž CPU')}
         ${fld('Délka segmentu (min)',inp('cam-seg',cfg.segment_minutes??10,'type="number" min="1" inputmode="numeric"'))}

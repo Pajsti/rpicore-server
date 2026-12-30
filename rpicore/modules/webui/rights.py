@@ -119,7 +119,7 @@ _CALLS = {
             "config:media": "set_soloist_key",
         },
         "utility": {
-            "read:utility": "get_climate get_climate_history get_stats get_history avg_stats "
+            "read:utility": "get_climate get_climate_history climate_range get_stats get_history avg_stats "
                                             "get_throttle_advice list_jobs get_status_info",
             "modules:utility config:utility": "climate_apply",
         },
