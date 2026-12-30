@@ -113,7 +113,9 @@ DEFAULTS: dict[str, Any] = {
     "intercom": {
         "device": "",         # "" = auto (Bluetooth, USB, jack, HDMI), otherwise the id from speakers()
     },
-    "timestamp": False,       # date and time in the picture itself, so also in snapshots, clips and recordings
+    # date and time in the picture itself
+    "timestamp":      False,  # in snapshots, clips and recordings
+    "timestamp_live": None,   # in the live picture, None = the same as above until it's changed
 }
 
 _MAX_BUF = 8 * 1024 * 1024
@@ -178,7 +180,7 @@ class _Handler(BaseHTTPRequestHandler):
                             src._new_frame.wait_for(lambda: src._frame_seq != seq, timeout=5)
                             frame, seq, taken = src._latest_jpeg, src._frame_seq, self.cam._last_frame_time
                         if frame and not low:
-                            frame = self.cam._stamped(frame, taken)
+                            frame = self.cam._stamped(frame, taken, live=True)
                         # a bit under the period, so a camera running at exactly preview_fps isn't halved
                         due = time.monotonic() + delay * 0.8
                         if frame:
@@ -191,7 +193,7 @@ class _Handler(BaseHTTPRequestHandler):
                 pass
 
         elif p == "/snapshot":
-            data = self.cam._picture()
+            data = self.cam._picture(live=True)
             if data and self.cam.wait_picture(0):
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
@@ -242,6 +244,8 @@ class CameraModule(BaseModule):
 
     def __init__(self, config: dict, event_bus) -> None:
         merged = deep_merge(DEFAULTS, config)
+        if merged["timestamp_live"] is None:
+            merged["timestamp_live"] = bool(merged["timestamp"])
         super().__init__(merged, event_bus)
         self._server                        = None
         self._stop_event                    = threading.Event()
@@ -269,7 +273,7 @@ class CameraModule(BaseModule):
         self._motion_count: int             = 0
         self._motion_mute_until: float      = 0.0    # after changing the image controls
         self._zones: ZoneDetector | None    = None
-        self._low                           = LowStream(self.log, self._stamped)
+        self._low                           = LowStream(self.log, lambda jpeg: self._stamped(jpeg, live=True))
         self._ctl_lock                      = threading.Lock()
         self._ctl_ranges: dict              = {}     # controls the camera has (name -> min/max)
         self._ring: collections.deque       = collections.deque()   # (t, jpeg)
@@ -446,10 +450,11 @@ class CameraModule(BaseModule):
         made by preview_transcode isn't worth recording, so then it stays without the date and time."""
         return bool(self._config.get("timestamp") and not self._config.get("preview_transcode"))
 
-    def _stamped(self, frame: bytes, taken: float | None = None) -> bytes:
-        """The frame with the date and time when it was *taken* (monotonic, None = now), if that's switched on.
+    def _stamped(self, frame: bytes, taken: float | None = None, live: bool = False) -> bytes:
+        """The frame with the date and time when it was *taken* (monotonic, None = now), if that's switched on
+        for what is saved, or for the *live* picture.
         It takes a few ms on a Pi Zero, so only frames that somebody watches or that are saved go through here."""
-        if not self._config.get("timestamp"):
+        if not self._config.get("timestamp_live" if live else "timestamp"):
             return frame
         with self._stamp_lock:
             if self._stamp_last[0] is not frame:        # more people can watch the same one
@@ -457,20 +462,24 @@ class CameraModule(BaseModule):
                 self._stamp_last = frame, self._stamp.apply(frame, f"{at:%d.%m.%Y %H:%M:%S}")
             return self._stamp_last[1]
 
-    def _picture(self) -> bytes | None:
-        """The last frame the way people see it."""
+    def _picture(self, live: bool = False) -> bytes | None:
+        """The last frame the way it's saved, or the way people see it *live*."""
         with self._lock:
             frame, taken = self._latest_jpeg, self._last_frame_time
-        return self._stamped(frame, taken) if frame else None
+        return self._stamped(frame, taken, live) if frame else None
 
     def _on_config_change(self, changed: dict) -> None:
         if "intercom" in changed:
             self._intercom.stop("Reproduktor se změnil, zkus to znovu")
         if "timestamp" in changed:
+            if "timestamp_live" not in changed:
+                self._persist("timestamp_live")     # it may only have been a copy of the old value
             if self._config.get("record", True) or self._config.get("preview_transcode"):
                 self._kill_ffmpeg()     # the capture starts again with another command
             else:
                 self._picture()         # says at once if this camera's frames can have it
+        elif "timestamp_live" in changed:
+            self._picture(live=True)
 
     # ── image controls (V4L2) ──────────────────────────────────────────────────
 
@@ -645,7 +654,8 @@ class CameraModule(BaseModule):
                     # auto exposure settles in the first seconds – not motion
                     self._motion_mute_until = time.monotonic() + 3
                     self.log.info("First frame ✓ (%d bytes)", len(frame))
-                    self._stamped(frame)           # says if this camera's frames can have the date and time
+                    # says if this camera's frames can have the date and time
+                    self._stamped(frame, live=not self._config.get("timestamp"))
                 self._clip_feed(frame)
                 self._low.feed(frame)
                 if segments:
@@ -1297,8 +1307,9 @@ class CameraModule(BaseModule):
             "audio":          self.audio_status(),
             "intercom":       self._intercom.status(),
             # supported: None = off, or no picture has come yet
-            "timestamp":      {"on": bool(self._config.get("timestamp")),
-                               "supported": self._stamp.supported if self._config.get("timestamp") else None},
+            "timestamp":      {"on": bool(self._config.get("timestamp")), "live": bool(self._config.get("timestamp_live")),
+                               "supported": self._stamp.supported
+                               if self._config.get("timestamp") or self._config.get("timestamp_live") else None},
             "retention_days": self._config.get("retention_days", 7),
             "motion_enabled": self._config.get("motion", {}).get("enabled", False),
             "motion_count":   self._motion_count,

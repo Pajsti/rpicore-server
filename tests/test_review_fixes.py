@@ -193,7 +193,7 @@ class AccessListTest(TempDir):
 
     def test_unreadable_folder_does_not_lock_anybody_out(self):
         self.good.unlink()
-        with mock.patch.object(W, "write_atomic", side_effect=OSError("No space left")):
+        with mock.patch.object(W.rights, "write_atomic", side_effect=OSError("No space left")):
             self.assertEqual(self.rights(), [len(W.ALL_PERMS), 1, 0])
 
     def test_new_installation_still_lets_the_owner_in(self):

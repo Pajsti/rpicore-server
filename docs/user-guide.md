@@ -76,7 +76,9 @@ card instead. On a narrow screen (one column) nothing is shortened.
 
 ### Kamera
 - **Živý obraz**: live picture, *Pryč / Doma* mode (Doma = privacy, no picture), full screen, listen
-  (microphone), talk, snapshot, save clip, start/stop recording.
+  (microphone), talk, snapshot, save clip, start/stop recording. Zoom in with the **+** in the picture, a double
+  click, two fingers or Ctrl + the mouse wheel, and drag to move. **Čas v obraze** (Admin only) switches the date and
+  time label of the live picture on or off, for everybody who watches.
 - **Mluvit** (intercom): hold the button and talk, or tap it and talk until the next tap. Your voice plays from a
   speaker connected to the Pi, not from the camera. Browsers only allow the microphone over `https` (and on
   `localhost`), so on the home `http` address talk from the app. Listening is muted while you talk.
@@ -92,8 +94,8 @@ card instead. On a narrow screen (one column) nothing is shortened.
 - **Obraz** (full width): autofocus or manual focus, auto or manual exposure, brightness, contrast and
   mains frequency (50 Hz in Europe – prevents flicker under LED/fluorescent light). Changes apply to
   the camera immediately, already while dragging a slider, and again every time it starts. **Výchozí** resets them.
-  **Datum a čas v obraze** puts the date and time in a small label at the bottom left of the picture itself: in the
-  live picture, snapshots, clips and recordings. Motion detection still sees what is under it.
+  **Datum a čas v záznamech** (Admin only) puts the date and time in a small label at the bottom left of the picture
+  itself, in snapshots, clips and recordings. Motion detection still sees what is under it.
 - **Soubory**: recordings and snapshots, with download and delete.
 - **Nastavení kamery**: device, stream port, resolution, recording and preview frame rate, segment
   length, auto-delete after N days, folders, continuous recording.
@@ -146,7 +148,7 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
 - **Vzhled** – theme; how to install the dashboard as an app.
 - **Informace** – hostname, IP, uptime, Pi time, temperature, RAM; **Podrobnosti**.
 - **Ovládání** – restart or stop RPIcore, restart or power off the Pi (each asks first). Needs the
-  *Konzole / logy* permission.
+  *Restart a systém* permission.
 - **Zabezpečení** – change the dashboard password; **Přegenerovat portál** rewrites the start page. With the
   gateway on, **Které heslo** chooses between RPIcore and *Vstup z internetu* (start page, Pi-hole and WLED).
 - **Ventilátor (rpifan)** – switch the fan on or off by hand. Above 50 °C the fan returns to
@@ -157,9 +159,23 @@ See [Audio and Spotify](audio-spotify.md) for outputs and Spotify engines.
   [Audio and Spotify › The DAC disappeared](audio-spotify.md#the-dac-disappeared).
 
 ### Přístup
-Create access for other people or devices with a label and a set of rights: camera stream, console,
-modules, configuration, files, recording, snapshots, motion, Cast, feeder. The default role is given to new
-addresses only, but a change of the default rights applies right away to every device with the *Výchozí* role.
+Every device that opens the dashboard or the app is listed here by its IP address. Give it a name and a role:
+
+- **Čtení** – sees modules, the camera and recordings; changes nothing and starts nothing.
+- **Editor** – also changes settings and reads the logs, but doesn't start, turn off or record anything.
+- **Admin** – everything, without a password at home and over Tailscale.
+- **Výchozí** – devices nobody has given a role yet. Until you allow more, they only get the overview.
+- **Vlastní** – permissions for this one device.
+
+**Role** says what each role may do. The table has a row for every module and the columns *Vidět*, *Nastavení* and
+*Ovládat*, the first row is for all modules at once. So *Čtení* can, for example, also change the settings of the
+camera only. Below are the special permissions: camera, feeder, Google Cast, logs, restart, terminal and access.
+Changes apply right away to every device with that role; **Obnovit výchozí** puts the original permissions back.
+
+*Nastavení* doesn't include folders, pins, commands, VPN, the hotspot, Samba, the tunnel and development: those run with
+administrator rights, so only a device with *Terminál a příkazy* changes them. What a device may not do is greyed out
+with a *Jen čtení* badge, and modules it may not see are missing from the menu. The last Admin can't lose the role,
+because without one everybody who signs in would have full access.
 
 ## Start page (portal)
 

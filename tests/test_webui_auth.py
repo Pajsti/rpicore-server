@@ -144,11 +144,13 @@ class AuthTest(unittest.TestCase):
                      "storage.add_smb_user storage.mount storage.apply_smb storage.add_share "
                      "tunnel.quick_tunnel tunnel.add_route tunnel.cf_create tailscale.disconnect "
                      "network.generate_vpn_peer network.pihole_set_upstream media.set_soloist_key "
-                     "smarthome.get_config unknown.method utility.brand_new_method").split():
+                     "unknown.method utility.brand_new_method").split():
             self.assertEqual(call(*name.split(".")), 403, f"{name} must need more than modules")
         for name in ("utility.list_jobs automation.list_rules automation.rule_commands automation.gpio_write storage.list_mounts "
                      "smarthome.ha_toggle network.pihole_status tunnel.get_status_info media.play").split():
             self.assertNotEqual(call(*name.split(".")), 403, f"{name} should stay allowed for modules")
+        for name in "media.browse automation.list_rules camera.get_status_info fishfeeder.get_state".split():
+            self.assertEqual(self.as_role("modules:media")(*name.split(".")), 200 if name[:5] == "media" else 403, name)
         self.assertEqual(call(["dev"], {"a": 1}), 403)                   # wrong types fail closed too
 
     def test_low_roles_cannot_pick_a_file_to_overwrite(self):
@@ -186,11 +188,13 @@ class AuthTest(unittest.TestCase):
     def test_call_table_lists_only_real_methods(self):
         import ast
         root = Path(W.__file__).resolve().parents[1]
-        for mod, methods in W._CALL_PERMS.items():
+        for mod, methods in W.rights._CALLS.items():
             real = {n.name for f in (root / mod).glob("*.py")
                     for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))) if isinstance(n, ast.FunctionDef)}
             self.assertLessEqual(set(methods), real, mod)
-            self.assertLessEqual(set(methods.values()), set(W.ALL_PERMS), mod)
+            for needs in methods.values():
+                self.assertEqual(W.rights.clean(needs), list(needs), mod)
+                self.assertTrue(all(n.partition(":")[2] in ("", mod) for n in needs), mod)
 
 
 if __name__ == "__main__":

@@ -109,7 +109,8 @@ modules:
       gain: 70
     intercom:
       device: ""             # reproduktor pro „Mluvit“, prázdné = automaticky (Bluetooth, pak USB)
-    timestamp: false         # datum a čas v proužku dole v obraze (i ve snímcích a záznamech)
+    timestamp: false         # datum a čas ve štítku vlevo dole v obraze: ve snímcích a záznamech
+    #timestamp_live: true    # a v živém obraze; dokud se nenastaví, platí totéž co o řádek výš
 
   media:
     auto_start: false

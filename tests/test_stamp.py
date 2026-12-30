@@ -233,7 +233,7 @@ class CaptureTest(unittest.TestCase):
             real = cam._stamp.apply; cam._stamp.apply = lambda jpeg, text: done.append(text) or real(jpeg, text)
             self.assertEqual(self.film(cam), list(zip(raw, [None, *raw])))                   # motion: changing digits aren't one
             self.assertEqual((cam._latest_jpeg, len(done)), (raw[-1], int(on)))              # only the first one, to know if it works
-            self.assertEqual(cam.get_status_info()["timestamp"], {"on": on, "supported": True if on else None})
+            self.assertEqual(cam.get_status_info()["timestamp"], {"on": on, "live": on, "supported": True if on else None})
             shown = [cam._picture(), cam._stamped(cam._latest_jpeg, cam._last_frame_time)]
             self.assertEqual((shown[0] != raw[-1], shown[1] is shown[0], len(done)), (on, True, 2 * on))
             self.assertEqual(Path(cam.take_snapshot(str(Path(A._HOME.name) / "s.jpg"))).read_bytes(), shown[0])
@@ -251,7 +251,7 @@ class CaptureTest(unittest.TestCase):
     def test_switched_on_while_running(self):
         cam = self.cam(record=False); self.film(cam)
         cam._config["timestamp"] = True; cam._on_config_change({"timestamp": True})
-        self.assertEqual(cam.get_status_info()["timestamp"], {"on": True, "supported": True})
+        self.assertEqual(cam.get_status_info()["timestamp"], {"on": True, "live": False, "supported": True})
 
     def test_who_writes_the_recording(self):
         for cfg, direct in (({}, True), ({"timestamp": True}, False), ({"timestamp": True, "preview_transcode": True}, True)):

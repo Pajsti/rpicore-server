@@ -87,8 +87,8 @@ class CastReceiverTest(unittest.TestCase):
 
 class FakeCamera:
     _stream_token, _mode, _frame_seq, _latest_jpeg, _last_frame_time = "tok", "away", 0, JPEG, 1.0
-    _stamped = staticmethod(lambda jpeg, taken: jpeg)
-    _picture = staticmethod(lambda: JPEG)
+    _stamped = staticmethod(lambda jpeg, taken, live: jpeg)
+    _picture = staticmethod(lambda live: JPEG)
     _config = {"preview_fps": 30, "stream_port": 0}
     status = SimpleNamespace(value="running")
 

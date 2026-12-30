@@ -159,7 +159,8 @@ What worked when moving a Pi Zero 2 W to a faster card:
 - Devices on the LAN and Tailscale never see the gateway login. Pi-hole and WLED are never published directly.
 - The internet always needs the password. Admin devices skip the login only from a LAN or Tailscale
   address, never from a public or loopback one, whatever role the address has in the access list.
-- A login from an unknown address gets only the default rights. Give the address a role in the access list for more.
+- A login from an unknown address gets only the permissions of the *Výchozí* role. Give the address another role on
+  the *Přístup* page for more.
 - Under your own local domain, add it to `webui.trusted_domains` (e.g. `["home.example"]`), otherwise admin
   devices are asked for the password there (protection against DNS rebinding).
 - A damaged access list (`ip_acl.json`, e.g. after a power cut) is replaced by the copy from the last change of the

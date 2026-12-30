@@ -140,6 +140,10 @@ body.nav-open .scrim{opacity:1;pointer-events:auto}
 .btn:hover{border-color:var(--accent)}
 .btn:active{transform:scale(.97)}
 .btn:disabled{opacity:.5;pointer-events:none}
+fieldset.ro{border:0;margin:0;padding:0;min-width:0}
+.ro .switch,.ro input,.ro select,.ro textarea,.ro .pbtn,.switch:has(input:disabled){opacity:.55;cursor:not-allowed}
+.ro :is(.switch,.chk) :is(input,.switch){opacity:1}
+.ro :is([onclick]:not(button),.seg-b){pointer-events:none}
 .btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
 .btn.pri:hover{filter:brightness(1.08)}
 .btn.ok{background:var(--okc-soft);border-color:transparent;color:var(--okc)}
@@ -295,6 +299,14 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent);width:18px;hei
 .zn .ignore{fill:rgba(243,114,114,.3);stroke:#f37272;stroke-dasharray:7 5}
 .zn-k{width:14px;height:14px;border-radius:4px;border:2px solid #22d3a5;background:rgba(34,211,165,.28)}
 .zn-k.ignore{border:2px dashed #f37272;background:rgba(243,114,114,.3)}
+.cam.zm{touch-action:pan-y}.cam.zm img{user-select:none;-webkit-user-select:none}
+.cam.zm.in{touch-action:none;cursor:grab}.cam.zm.in:active{cursor:grabbing}
+.cam.full{position:fixed;inset:0;z-index:300;border-radius:0;aspect-ratio:auto;touch-action:none}
+body.cam-full{overflow:hidden}
+.cam-tools{position:absolute;right:8px;bottom:8px;display:flex;gap:6px}
+.cam.full .cam-tools{right:calc(12px + env(safe-area-inset-right));bottom:calc(12px + env(safe-area-inset-bottom))}
+.cam-tools button{width:38px;height:38px;border:0;border-radius:10px;background:rgba(0,0,0,.55);color:#fff;display:grid;place-items:center;cursor:pointer}
+.cam-tools button[hidden]{display:none}.cam-tools button:hover{background:rgba(0,0,0,.75)}.cam-tools svg{width:20px;height:20px}
 .cam .cam-msg{position:absolute;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;color:#aab;font-size:14px;text-align:center;padding:16px}
 .mode-sw{display:inline-grid;grid-template-columns:1fr 1fr;background:var(--card2);border-radius:12px;padding:3px;gap:3px}
 .mode-sw button{border:0;background:transparent;color:var(--muted);height:34px;padding:0 14px;border-radius:9px;font:600 14px var(--font);cursor:pointer;display:flex;align-items:center;gap:6px;justify-content:center}
@@ -381,6 +393,11 @@ details.more[open]>summary .chev{transform:rotate(180deg)}
 .big-act b{font-size:14px}.big-act span{font-size:12px;color:var(--muted)}
 .perm-grid{display:flex;flex-wrap:wrap;gap:6px}
 .perm{display:inline-flex;align-items:center;gap:6px;font-size:13px;background:var(--card2);padding:5px 10px;border-radius:99px;cursor:pointer;user-select:none}
+.pt{width:100%;border-collapse:collapse;font-size:14px}
+.pt th,.pt td{padding:7px 4px;text-align:center;border-top:1px solid var(--line);font-weight:500}
+.pt thead th{border-top:0;color:var(--muted);font-size:12px;font-weight:600}.pt th:first-child{text-align:left;width:46%}
+.pt .all th{font-weight:700}.pt input,.perm input{width:18px;height:18px;margin:0;vertical-align:middle;accent-color:var(--accent)}
+.pg{margin-top:14px}.pg>b{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
 .radio-cards{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr))}
 .radio-card{display:flex;gap:10px;align-items:flex-start;padding:12px;border-radius:12px;border:2px solid var(--line);cursor:pointer;background:var(--card2)}
 .radio-card.on{border-color:var(--accent);background:var(--accent-soft)}
@@ -556,7 +573,7 @@ const ICONS={
   refresh:'<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
   download:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
   trash:'<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
-  plus:'<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  minus:'<path d="M5 12h14"/>',plus:'<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
   power:'<path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>',
   wifi:'<path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/>',
   temp:'<path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/>',
@@ -710,7 +727,7 @@ function setOnline(on){
 }
 
 // ── State ─────────────────────────────────────────────────────────────────────
-const S={modules:{},available:[],stats:{},advice:{},host:{},perms:[],isAdmin:false,feeder:null,autostart:{},loaded:false};
+const S={modules:{},available:[],stats:{},advice:{},host:{},perms:[],feeder:null,autostart:{},loaded:false};
 const MODS={
   fishfeeder:{t:'Krmítko',i:'fish',d:'Krmení rybiček podle plánu'},
   camera:{t:'Kamera',i:'camera',d:'Stream, nahrávání, pohyb'},
@@ -729,26 +746,32 @@ const NAV=[
   {s:null,items:[['dashboard','Přehled','home']]},
   {s:'Domácnost',items:[['fishfeeder'],['camera'],['media'],['smarthome'],['automation'],['googlecast']]},
   {s:'Síť a služby',items:[['network'],['storage'],['tunnel']]},
-  {s:'Nástroje',items:[['utility'],['dev'],['logs','Logy','file','console'],['terminal','Terminál','terminal','console']]},
-  {s:'Správa',items:[['system','Systém','sliders'],['acl','Přístup','users','config']]},
+  {s:'Nástroje',items:[['utility'],['dev'],['logs','Logy','file','logs'],['terminal','Terminál','terminal','console']]},
+  {s:'Správa',items:[['system','Systém','sliders'],['acl','Přístup','users','admin']]},
 ];
 const BNAV=[['dashboard','Přehled','home'],['fishfeeder','Krmítko','fish'],['camera','Kamera','camera'],['media','Média','music'],['__menu','Více','grid']];
 const ISSUES={overheating:'přehřívání','high CPU':'vysoké vytížení CPU','high RAM':'málo paměti RAM'};
-const TITLES={dashboard:'Přehled',logs:'Logy',terminal:'Terminál',system:'Systém',acl:'Správa přístupu'};
+const TITLES={dashboard:'Přehled',tailscale:'Tailscale',logs:'Logy',terminal:'Terminál',system:'Systém',acl:'Správa přístupu'};
 const title=p=>TITLES[p]||(MODS[p]||{}).t||p;
 const modStatus=n=>(S.modules[n]||{}).status||'unloaded';
 const isRunning=n=>modStatus(n)==='running';
-const hasPerm=p=>S.isAdmin||S.perms.includes(p);
+// Rights: the server decides (webui/rights.py), here it's only about not offering what it would refuse. "config:camera"
+// is for one module; one of the given rights is enough.
+const hasPerm=(...need)=>need.some(p=>S.perms.includes(p)||S.perms.includes(p.split(':')[0]));
+const PERM_LABELS=window.__PERMS__||{};
+const SEES={fishfeeder:['feeder'],camera:['view_stream','talk','recording','snapshot','motion','files_view'],googlecast:['cast']};
+const sees=m=>hasPerm('read:'+m,...(SEES[m]||[]));
 const STATUS_TXT={running:'běží',stopped:'zastaveno',error:'chyba',unloaded:'vypnuto'};
 function autoOn(n){return S.modules[n]?!!(S.modules[n].config||{}).auto_start:!!S.autostart[n];}
 
 // ── Chrome (nav, theme) ───────────────────────────────────────────────────────
 function buildNav(){
   let h='';
+  const seen=(id,perm)=>!S.loaded||(perm?hasPerm(perm):!MODS[id]||sees(id));
   for(const g of NAV){
-    if(g.s)h+=`<div class="nav-sec">${esc(g.s)}</div>`;
-    for(const [id,t,ic,perm,noDot] of g.items){
-      if(perm&&S.loaded&&!hasPerm(perm))continue;
+    const items=g.items.filter(([id,,,perm])=>seen(id,perm));
+    if(g.s&&items.length)h+=`<div class="nav-sec">${esc(g.s)}</div>`;
+    for(const [id,t,ic,,noDot] of items){
       const m=MODS[id]||{};
       const dot=(MODS[id]&&!noDot)?`<span class="dot ${modStatus(id)}" id="nd-${id}"></span>`:'';
       h+=`<div class="nav-it${id===page?' active':''}" data-p="${id}" onclick="go('${id}')">${icon(ic||m.i)}<span>${esc(t||m.t)}</span>${dot}</div>`;
@@ -758,7 +781,7 @@ function buildNav(){
   // (over https only the gateway shows it, see gateway.py)
   h+=`<div class="nav-sec">Server</div><a class="nav-it" href="${S.gateway&&location.protocol==='https:'?'https':'http'}://${esc(location.hostname)}/">${icon('grid')}<span>Rozcestník</span>${icon('ext','nav-ext')}</a>`;
   $('#nav').innerHTML=h;
-  $('#bnav').innerHTML=BNAV.map(([id,t,ic])=>`<button data-p="${id}" class="${id===page?'active':''}" onclick="${id==='__menu'?'navOpen()':`go('${id}')`}">${icon(ic)}<span>${t}</span></button>`).join('');
+  $('#bnav').innerHTML=BNAV.filter(([id])=>seen(id)).map(([id,t,ic])=>`<button data-p="${id}" class="${id===page?'active':''}" onclick="${id==='__menu'?'navOpen()':`go('${id}')`}">${icon(ic)}<span>${t}</span></button>`).join('');
 }
 /** the open page must be visible in a menu that scrolls */
 function navShow(){
@@ -819,18 +842,25 @@ async function render(){
   }
 }
 function after(el,f){el._hooks.push(f);}
-function lockedPage(perm){return `<div class="card lock">${icon('lock')}<div>Nemáš oprávnění <b>${esc(PERM_LABELS[perm]||perm)}</b> k této sekci.</div></div>`;}
+function lockedPage(perm){return `<div class="card lock">${icon('lock')}<div>Nemáš oprávnění <b>${esc(PERM_LABELS[perm.split(':')[0]]||perm)}</b> k této sekci.</div></div>`;}
+/** a part of a page for somebody who may only look at it; *need* = the right (or a list, one is enough) for changing it */
+const may=need=>hasPerm(...[].concat(need));
+const ro=(need,html)=>may(need)?html:`<fieldset class="ro" disabled>${html}</fieldset>`;
+const dis=(...need)=>hasPerm(...need)?'':'disabled';
+const roBadge=need=>`<span class="badge plain" title="${esc(tr('Potřebuješ oprávnění')+': '+tr(PERM_LABELS[[].concat(need)[0].split(':')[0]]||''))}">${icon('lock')}Jen čtení</span>`;
+const cardRo=(need,t,ic,body,actions='',sub='',cls='')=>card(t,ic,ro(need,body),(may(need)?'':roBadge(need))+actions,sub,cls);
 
 // ── Status polling ────────────────────────────────────────────────────────────
-let _statusTimer=null;
+let _statusTimer=null,_navRights='';
 async function refreshStatus(){
   const d=await API.get('/api/status');
   if(!d||!d.modules)return;
   const firstLoad=!S.loaded;
   Object.assign(S,{modules:d.modules||{},available:d.available||[],stats:d.stats||{},advice:d.advice||{},config_broken:d.config_broken||'',
-    host:d.host||{},perms:d.perms||[],isAdmin:!!d.is_admin,feeder:d.feeder||null,media:d.media||null,autostart:d.autostart||{},
+    host:d.host||{},perms:d.perms||[],feeder:d.feeder||null,media:d.media||null,autostart:d.autostart||{},
     client_ip:d.client_ip||'',gateway:!!d.gateway,climate:d.climate||null,camera:d.camera||null,profile:d.profile||'lite',ui:d.ui||{},loaded:true});
-  if(firstLoad){buildNav();navShow();}else updateNav();
+  const rights=S.perms.join();
+  if(firstLoad||rights!==_navRights){_navRights=rights;buildNav();navShow();}else updateNav();
   if(uiMs('status_ms',4000)!==_statusMs)startPolling();
   $('#sb-host').textContent=S.host.hostname||'—';
   $('#hb-t').textContent=new Date().toLocaleTimeString(RPI_LOC);
@@ -863,8 +893,7 @@ async function modAct(action,name,ev){
 }
 function modHeader(name){
   const st=modStatus(name),m=MODS[name]||{};
-  const can=hasPerm('modules');
-  const acts=!can?'':
+  const acts=!hasPerm('modules:'+name)?'':
     (st==='running'
       ?`<button class="btn sm danger" onclick="modAct('stop','${name}')">${icon('stop')}Zastavit</button>
         <button class="btn sm" onclick="modAct('restart','${name}')">${icon('refresh')}Restart</button>`
@@ -875,7 +904,7 @@ function modHeader(name){
 }
 function needRunning(name,what){
   if(isRunning(name))return '';
-  return `<div class="note warn">${icon('alert')} ${esc(what||'Tato funkce')} vyžaduje běžící modul <b>${esc(title(name))}</b>.${hasPerm('modules')?` <a href="#" onclick="modAct('start','${name}');return false">Spustit</a>`:''}</div>`;
+  return `<div class="note warn">${icon('alert')} ${esc(what||'Tato funkce')} vyžaduje běžící modul <b>${esc(title(name))}</b>.${hasPerm('modules:'+name)?` <a href="#" onclick="modAct('start','${name}');return false">Spustit</a>`:''}</div>`;
 }
 
 // ── Form helpers ──────────────────────────────────────────────────────────────
@@ -896,7 +925,7 @@ function li(ic,t,s,act='',extra=''){
   return `<div class="li"${extra}>${ic?`<div class="li-ic">${icon(ic)}</div>`:''}<div class="li-main"><div class="li-t">${t}</div>${s?`<div class="li-s">${s}</div>`:''}</div>${act?`<div class="li-act">${act}</div>`:''}</div>`;
 }
 const listOr=(items,emptyMsg)=>items.length?`<div class="list">${items.join('')}</div>`:`<div class="empty">${esc(emptyMsg)}</div>`;
-function btnI(ic,onclick,label,cls='sm'){return `<button class="btn ${cls} ic" onclick="${onclick}" aria-label="${esc(label)}" title="${esc(label)}">${icon(ic)}</button>`;}
+function btnI(ic,onclick,label,cls='sm',need=''){return `<button class="btn ${cls} ic" ${need&&!may(need)?'disabled':''} onclick="${onclick}" aria-label="${esc(label)}" title="${esc(label)}">${icon(ic)}</button>`;}
 
 // ══ PAGES ═════════════════════════════════════════════════════════════════════
 
@@ -934,11 +963,11 @@ function updateDashboard(full){
   $('#d-alert').innerHTML=(S.config_broken?`<div class="alert">${icon('alert')}<div><b>Soubor config.yaml se nepodařilo načíst.</b><div class="small muted"><span>Tvoje úprava neplatí, je uložená jako</span> <span class="mono" translate="no">${esc(S.config_broken)}</span></div></div></div>`:'')+(adv.issues&&adv.issues.length?`<div class="alert">${icon('alert')}<div><b>Vysoká zátěž:</b> ${adv.issues.map(i=>`<span>${esc(ISSUES[i]||i)}</span>`).join(', ')}${(adv.candidates||[]).length?`<div class="small muted">Zvaž zastavení: ${adv.candidates.slice(0,3).map(c=>esc(title(c.module))).join(', ')}</div>`:''}</div></div>`:'');
   // widgets
   const w=[];
-  if(S.available.includes('fishfeeder')&&hasPerm('feeder'))w.push(feederWidget());
+  if(S.available.includes('fishfeeder')&&sees('fishfeeder'))w.push(feederWidget());
   if(isRunning('camera')&&hasPerm('view_stream'))w.push(`<section class="card"><div class="ch"><h3>${icon('camera')}Kamera</h3><div class="ch-act"><button class="btn sm" onclick="go('camera')">Otevřít</button></div></div><div class="cam" style="aspect-ratio:16/9">${camHome()
       ?`<div class="cam-msg">${icon('home')}<span>Režim <b>Doma</b> — kamera je neaktivní.</span></div>`
       :`<img id="d-snap" src="/rpicore/snapshot?t=${Date.now()}" alt="Snímek z kamery" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'" onload="this.style.display='block';this.nextElementSibling.style.display='none'"><div class="cam-msg" style="display:none">${icon('camera')}Kamera teď neposílá obraz</div>`}</div></section>`);
-  if(isRunning('media')&&hasPerm('modules'))w.push(mediaWidget());
+  if(isRunning('media')&&sees('media'))w.push(mediaWidget());
   const wEl=$('#d-widgets');
   const wHtml=w.join('');
   // keep the camera <img> alive between status refreshes (no flicker)
@@ -969,9 +998,9 @@ function climateWidget(){
 }
 // ── Klima: switch between values and 24h graphs ──
 const CLH={data:[],at:0,busy:false,range:+(localStorage.getItem('rpicore-clim-range')||24)};
-function climView(){try{return localStorage.getItem('rpicore-clim-view')||'values';}catch(e){return 'values';}}
+function climView(){try{return hasPerm('read:utility')&&localStorage.getItem('rpicore-clim-view')||'values';}catch(e){return 'values';}}
 function climSwitch(){const v=climView();
-  return `<div class="ch-act"><div class="mode-sw sm" role="group" aria-label="Zobrazení klimatu">
+  return !hasPerm('read:utility')?'':`<div class="ch-act"><div class="mode-sw sm" role="group" aria-label="Zobrazení klimatu">
     <button class="${v==='values'?'on':''}" aria-pressed="${v==='values'}" onclick="setClimView('values')">Hodnoty</button>
     <button class="${v==='graph'?'on':''}" aria-pressed="${v==='graph'}" onclick="setClimView('graph')">Grafy</button></div></div>`;}
 function setClimView(v){try{localStorage.setItem('rpicore-clim-view',v);}catch(e){}const ce=$('#d-climate');if(ce)ce.dataset.k='';renderClimate();}
@@ -1067,14 +1096,14 @@ function mediaWidget(){
         <div class="small muted">${sp?'Spotify Connect'+(m.client?' ('+raw(m.client)+')':'')+' · ':''}${bt?'Bluetooth'+(m.client?' ('+raw(m.client)+')':'')+' · ':''}${esc(STATE[st]||st)}${hasSong&&m.artist?' · '+raw(m.artist):''}${m.radio&&hasSong?' · rádio':''}</div></div></div>
     ${hasSong&&m.duration?`<div class="prog" style="margin-top:12px"><i style="width:${pct.toFixed(1)}%;background:var(--accent)"></i></div><div class="row between tiny muted" style="margin-top:4px"><span>${mmss(m.elapsed)}</span><span>${mmss(m.duration)}</span></div>`:''}
     ${spc?`<div class="row" style="margin-top:12px;justify-content:center">
-      <button class="pbtn" onclick="dashMedia('prev_track')" aria-label="Předchozí">${icon('prev')}</button>
-      <button class="pbtn main" onclick="dashMedia(${playing?"'pause'":"'play'"})" aria-label="${playing?'Pauza':'Přehrát'}">${icon(playing?'pause':'play')}</button>
-      <button class="pbtn" onclick="dashMedia('next_track')" aria-label="Další">${icon('next')}</button></div>`
+      <button ${dis('modules:media')} class="pbtn" onclick="dashMedia('prev_track')" aria-label="Předchozí">${icon('prev')}</button>
+      <button ${dis('modules:media')} class="pbtn main" onclick="dashMedia(${playing?"'pause'":"'play'"})" aria-label="${playing?'Pauza':'Přehrát'}">${icon(playing?'pause':'play')}</button>
+      <button ${dis('modules:media')} class="pbtn" onclick="dashMedia('next_track')" aria-label="Další">${icon('next')}</button></div>`
     :sp||bt?`<div class="tiny muted" style="margin-top:12px;text-align:center">${sp?'Přehrávání ovládej v aplikaci Spotify.':'Přehrávání ovládej v telefonu.'}</div>`:`<div class="row" style="margin-top:12px;justify-content:center">
-      <button class="pbtn" onclick="dashMedia('prev_track')" aria-label="Předchozí">${icon('prev')}</button>
-      <button class="pbtn main" onclick="dashMedia(${playing?"'pause'":"'play'"})" aria-label="${playing?'Pauza':'Přehrát'}">${icon(playing?'pause':'play')}</button>
-      <button class="pbtn" onclick="dashMedia('stop_playback')" aria-label="Stop">${icon('stop')}</button>
-      <button class="pbtn" onclick="dashMedia('next_track')" aria-label="Další">${icon('next')}</button></div>`}</section>`;
+      <button ${dis('modules:media')} class="pbtn" onclick="dashMedia('prev_track')" aria-label="Předchozí">${icon('prev')}</button>
+      <button ${dis('modules:media')} class="pbtn main" onclick="dashMedia(${playing?"'pause'":"'play'"})" aria-label="${playing?'Pauza':'Přehrát'}">${icon(playing?'pause':'play')}</button>
+      <button ${dis('modules:media')} class="pbtn" onclick="dashMedia('stop_playback')" aria-label="Stop">${icon('stop')}</button>
+      <button ${dis('modules:media')} class="pbtn" onclick="dashMedia('next_track')" aria-label="Další">${icon('next')}</button></div>`}</section>`;
 }
 async function dashMedia(cmd){
   // optimistic UI: flip the icon right away, then sync with the real state
@@ -1094,7 +1123,7 @@ async function spCmd(cmd,val){
 function feederWidget(){
   const f=S.feeder;
   if(!isRunning('fishfeeder')||!f){
-    return `<section class="card" id="d-feeder"><div class="ch"><h3>${icon('fish')}Krmítko</h3><div class="ch-act"><button class="btn sm" onclick="go('fishfeeder')">Otevřít</button></div></div><div class="feed"><div class="feed-ic">${icon('fish')}</div><div class="feed-b"><div class="feed-st">Krmítko neběží</div><div class="muted small">Automatické krmení je vypnuté.</div></div>${hasPerm('modules')?`<button class="btn ok" onclick="modAct('start','fishfeeder')">${icon('play')}Spustit</button>`:''}</div></section>`;
+    return `<section class="card" id="d-feeder"><div class="ch"><h3>${icon('fish')}Krmítko</h3><div class="ch-act"><button class="btn sm" onclick="go('fishfeeder')">Otevřít</button></div></div><div class="feed"><div class="feed-ic">${icon('fish')}</div><div class="feed-b"><div class="feed-st">Krmítko neběží</div><div class="muted small">Automatické krmení je vypnuté.</div></div>${hasPerm('modules:fishfeeder')?`<button class="btn ok" onclick="modAct('start','fishfeeder')">${icon('play')}Spustit</button>`:''}</div></section>`;
   }
   const [c,tot]=f.progress||[0,0];
   return `<section class="card" id="d-feeder"><div class="ch"><h3>${icon('fish')}Krmítko</h3><div class="ch-act"><button class="btn sm" onclick="go('fishfeeder')">Nastavení</button></div></div>
@@ -1102,20 +1131,20 @@ function feederWidget(){
       <div class="feed-st">${f.feeding?`Krmím… ${c}/${tot}`:'Připraveno'}</div>
       <dl class="kv"><dt>Další</dt><dd>${f.next_feed?fmtWhen(f.next_feed):'jen ruční'}</dd><dt>Naposledy</dt><dd>${f.last_feed?fmtWhen(f.last_feed.ts)+(f.last_feed.result!=='ok'?' ('+esc(f.last_feed.result)+')':''):'—'}</dd></dl>
     </div></div>
-    <div class="btns">${f.feeding?`<button class="btn danger wide" onclick="ffStop(this)">${icon('stop')}Přerušit</button>`:`<button class="btn pri big wide" onclick="ffFeed(this)">${icon('fish')}Nakrmit teď</button>`}</div></section>`;
+    <div class="btns">${f.feeding?`<button class="btn danger wide" ${dis('feeder')} onclick="ffStop(this)">${icon('stop')}Přerušit</button>`:`<button class="btn pri big wide" ${dis('feeder')} onclick="ffFeed(this)">${icon('fish')}Nakrmit teď</button>`}</div></section>`;
 }
 
 // ── Fishfeeder ────────────────────────────────────────────────────────────────
 const FF={times:[],enabled:true,mode:'daily',days:[[]],cycleDay:null,restart:false};
 PAGES.fishfeeder=async el=>{
-  if(!hasPerm('feeder')){el.innerHTML=lockedPage('feeder');return;}
+  if(!sees('fishfeeder')){el.innerHTML=lockedPage('feeder');return;}
   const running=isRunning('fishfeeder');
   let st=null,hist=[];
   if(running){
     const [a,b]=await Promise.all([API.call('fishfeeder','get_state'),API.call('fishfeeder','get_history',[20])]);
     st=a.ok?a.result:null;hist=b.ok?b.result:[];
   }
-  const cfg=hasPerm('config')?await API.cfg('fishfeeder'):{};
+  const cfg=hasPerm('read:fishfeeder')?await API.cfg('fishfeeder'):{};
   const src=st||cfg||{};
   FF.times=[...(src.feed_times||[])];FF.enabled=src.schedule_enabled!==false;
   FF.mode=src.schedule_mode||'daily';FF.days=(src.cycle_days&&src.cycle_days.length?src.cycle_days:[[...FF.times]]).map(d=>[...d]);
@@ -1123,7 +1152,7 @@ PAGES.fishfeeder=async el=>{
   el.innerHTML=modHeader('fishfeeder')+`<div class="stack">
     <div class="grid">
       <section class="card" id="ff-state">${ffStateHtml(st)}</section>
-      ${card('Plán krmení','clock',`
+      ${cardRo(['feeder','config:fishfeeder'],'Plán krmení','clock',`
         ${tg('ff-en',FF.enabled,'Automatické krmení','Podle času RPi (NTP).')}
         <div class="sep"></div>
         <div class="tabs" role="tablist" style="margin-bottom:12px"><button id="ff-m-daily" onclick="ffMode('daily')">Každý den stejně</button><button id="ff-m-cycle" onclick="ffMode('cycle')">Cyklus dnů</button></div>
@@ -1135,7 +1164,7 @@ PAGES.fishfeeder=async el=>{
         <div class="btns"><button class="btn pri" onclick="ffSaveSchedule(this)">Uložit plán</button></div>`)}
     </div>
     <div class="grid">
-      ${card('Krmící cyklus','sliders',`
+      ${cardRo(['feeder','config:fishfeeder'],'Krmící cyklus','sliders',`
         <div class="fg">
           ${fld('Počet cyklů',inp('ff-cycles',src.cycles??2,'type="number" min="1" max="20" inputmode="numeric" oninput="ffDur()"'))}
           ${fld('Pulz relé (ms)',inp('ff-pulse',src.pulse_on_ms??1000,'type="number" min="50" max="10000" step="50" inputmode="numeric" oninput="ffDur()"'),'Jak dlouho je relé sepnuté.')}
@@ -1144,11 +1173,11 @@ PAGES.fishfeeder=async el=>{
         </div>
         <div class="note" style="margin-top:12px" id="ff-dur"></div>
         <div class="btns"><button class="btn pri" onclick="ffSaveParams(this)">Uložit cyklus</button></div>`)}
-      ${card('Hardware','zap',`
+      ${card('Hardware','zap',`${ro('console',`
         <div class="fg">${fld('GPIO pin relé (BCM)',inp('ff-pin',src.relay_pin??17,'type="number" min="0" max="27" inputmode="numeric"'),'Výchozí 17 = fyzický pin 11.')}</div>
-        ${tg('ff-ah',src.relay_active_high!==false,'Aktivní HIGH','Zapnuto: log. 1 (3,3 V) relé sepne.')}
+        ${tg('ff-ah',src.relay_active_high!==false,'Aktivní HIGH','Zapnuto: log. 1 (3,3 V) relé sepne.')}`)}
         <div class="note small" style="margin-top:8px">Ovladač GPIO: <b>${esc(st?st.gpio_backend:'—')}</b>${st&&st.gpio_backend==='sim'?' — <span class="c-warn">relé je jen simulované (chybí gpiozero/RPi.GPIO)</span>':''}</div>
-        <div class="btns"><button class="btn pri" onclick="ffSaveHw(this)" ${hasPerm('config')?'':'disabled'}>Uložit</button>${running?`<button class="btn" onclick="ffTest(this)">${icon('zap')}Test relé (0,5 s)</button>`:''}</div>`)}
+        <div class="btns"><button class="btn pri" onclick="ffSaveHw(this)" ${dis('console')}>Uložit</button>${running?`<button class="btn" ${dis('feeder')} onclick="ffTest(this)">${icon('zap')}Test relé (0,5 s)</button>`:''}</div>`,may('console')?'':roBadge('console'))}
     </div>
     <div class="grid">
       ${card('Historie krmení','clock',listOr(hist.map(h=>li(h.result==='ok'?'check':'alert',fmtWhen(h.ts),h.result==='vynecháno'?'krmítko v tu dobu neběželo':`${esc(h.source)} · ${pl(h.cycles,'cyklus','cykly','cyklů')}`,`<span class="badge ${h.result==='ok'?'ok':'err'}">${esc(h.result)}</span>`)),running?'Zatím žádné krmení':'Modul neběží'))}
@@ -1160,7 +1189,7 @@ PAGES.fishfeeder=async el=>{
   });
 };
 function ffStateHtml(st){
-  if(!st)return `<div class="feed"><div class="feed-ic">${icon('fish')}</div><div class="feed-b"><div class="feed-st">Krmítko neběží</div><div class="muted small">Spusť modul, aby fungovalo krmení podle plánu.</div></div></div>${hasPerm('modules')?`<div class="btns"><button class="btn ok wide" onclick="modAct('start','fishfeeder')">${icon('play')}Spustit krmítko</button></div>`:''}`;
+  if(!st)return `<div class="feed"><div class="feed-ic">${icon('fish')}</div><div class="feed-b"><div class="feed-st">Krmítko neběží</div><div class="muted small">Spusť modul, aby fungovalo krmení podle plánu.</div></div></div>${hasPerm('modules:fishfeeder')?`<div class="btns"><button class="btn ok wide" onclick="modAct('start','fishfeeder')">${icon('play')}Spustit krmítko</button></div>`:''}`;
   const [c,tot]=st.progress||[0,0];
   const pct=st.feeding&&st.feed_started?Math.min(100,(srvNow()-st.feed_started)/(st.duration_s||1)*100):0;
   return `<div class="feed"><div class="feed-ic${st.feeding?' busy':''}">${icon('fish')}</div><div class="feed-b">
@@ -1171,8 +1200,8 @@ function ffStateHtml(st){
     </div></div>
     ${st.feeding?`<div class="prog"><i style="width:${pct.toFixed(0)}%"></i></div>`:''}
     <div class="btns">${st.feeding
-      ?`<button class="btn danger big wide" onclick="ffStop(this)">${icon('stop')}Přerušit krmení</button>`
-      :`<button class="btn pri big wide" onclick="ffFeed(this)">${icon('fish')}Nakrmit teď</button>`}</div>`;
+      ?`<button class="btn danger big wide" ${dis('feeder')} onclick="ffStop(this)">${icon('stop')}Přerušit krmení</button>`
+      :`<button class="btn pri big wide" ${dis('feeder')} onclick="ffFeed(this)">${icon('fish')}Nakrmit teď</button>`}</div>`;
 }
 let _ffLast='';
 async function ffPoll(){
@@ -1244,17 +1273,18 @@ async function ffSaveHw(btn){
 // ── Camera ────────────────────────────────────────────────────────────────────
 let _camFolder='recordings';
 PAGES.camera=async el=>{
-  const running=isRunning('camera');
+  if(!sees('camera')){el.innerHTML=modHeader('camera')+lockedPage('view_stream');return;}
+  const running=isRunning('camera'),look=hasPerm('read:camera');
   let info={};
-  if(running&&hasPerm('view_stream')){const r=await API.call('camera','get_status_info');if(r.ok)info=r.result;}
-  const cfg=hasPerm('config')?await API.cfg('camera'):{};
+  if(running&&hasPerm('view_stream','read:camera')){const r=await API.call('camera','get_status_info');if(r.ok)info=r.result;}
+  const cfg=look?await API.cfg('camera'):{};
   const mot=cfg.motion||{};const clip={pre_seconds:15,post_seconds:15,...(cfg.clips||{})};
   const aud={enabled:false,gain:70,...(cfg.audio||{})};const ast=info.audio||{};
   const res=(cfg.resolution||[640,480]).join('x'),fps=cfg.fps||15,pfps=cfg.preview_fps||5;
   const mode=info.mode||cfg.mode||'away';
-  let ctl=null;if(running&&hasPerm('config')){const r=await API.call('camera','camera_controls');if(r.ok)ctl=r.result;}
+  let ctl=null;if(running&&look){const r=await API.call('camera','camera_controls');if(r.ok)ctl=r.result;}
   let liveCard='';
-  _camCard=null;_camTalk=!!info.intercom;
+  _camCard=null;_camTalk=!!info.intercom;_camStamp=info.timestamp;
   if(running&&hasPerm('view_stream')){
     _camCard=(mode,info)=>`<section class="card" id="cam-card" data-mode="${esc(mode)}"><div class="ch"><h3>${icon('video')}Živý obraz</h3>
       <div class="ch-act"><div class="mode-sw" role="group" aria-label="Režim kamery">
@@ -1262,14 +1292,16 @@ PAGES.camera=async el=>{
         <button class="${mode==='home'?'on':''}" onclick="setCamMode('home')" ${hasPerm('motion')?'':'disabled'}>${icon('home')}Doma</button></div></div></div>
       <div class="cam">${mode==='home'
         ?`<div class="cam-msg">${icon('home')}<span>Režim <b>Doma</b> — kamera je neaktivní.</span></div>`
-        :`<img id="cam-live" alt="Živý obraz z kamery" src="/rpicore/videostream/mjpeg?t=${Date.now()}" onerror="camErr()"><div class="cam-msg" id="cam-err" style="display:none">${icon('alert')}<span id="cam-err-t"></span><button class="btn sm" onclick="camReload()">Zkusit znovu</button></div>`}</div>
+        :`<img id="cam-live" draggable="false" alt="Živý obraz z kamery" src="/rpicore/videostream/mjpeg?t=${Date.now()}" onerror="camErr()"><div class="cam-msg" id="cam-err" style="display:none">${icon('alert')}<span id="cam-err-t"></span><button class="btn sm" onclick="camReload()">Zkusit znovu</button></div>
+        <div class="cam-tools"><button id="zm-out" onclick="zmStep(1/1.6)" aria-label="Oddálit" title="Oddálit" hidden>${icon('minus')}</button><button onclick="zmStep(1.6)" aria-label="Přiblížit" title="Přiblížit (dvojklik, dva prsty nebo Ctrl + kolečko)">${icon('plus')}</button><button onclick="camFull()" aria-label="Celá obrazovka" title="Celá obrazovka">${icon('max')}</button></div>`}</div>
       <div class="btns">
-        <a class="btn" href="/rpicore/videostream" target="_blank" rel="noopener">${icon('max')}Celá obrazovka</a>
+        ${mode==='home'?'':`<button class="btn" onclick="camFull()">${icon('max')}Celá obrazovka</button>`}
         ${ast.enabled||aud.enabled?`<button class="btn" id="aud-btn" onclick="camAudio(this)">${icon('volume')}Poslech</button><audio id="cam-audio" preload="none"></audio>`:''}
         ${hasPerm('talk')&&_camTalk?`<button class="btn talk" id="talk-btn" onpointerdown="talkDown(event,this)" onpointerup="talkUp()" onpointercancel="talkUp()" oncontextmenu="return false" onclick="if(!event.detail)talkKey()" title="Podrž a mluv, nebo klepni a mluv do dalšího klepnutí">${icon('mic')}Mluvit</button>`:''}
         ${hasPerm('snapshot')?`<button class="btn" onclick="camSnap(this)">${icon('camera')}Snímek</button>`:''}
         ${hasPerm('recording')?`<button class="btn" onclick="camClip(this)" title="Uloží posledních ${esc(clip.pre_seconds)} s a dalších ${esc(clip.post_seconds)} s">${icon('video')}Uložit klip</button>`:''}
         ${hasPerm('recording')?`<button class="btn ${info.is_recording?'danger':''}" id="rec-btn" onclick="camRec(this)">${info.is_recording?icon('stop')+'Zastavit nahrávání':icon('video')+'Nahrávat'}</button>`:''}
+        ${hasPerm('admin')&&_camStamp?`<button class="btn ${_camStamp.live?'ok':''}" id="ts-live" aria-pressed="${!!_camStamp.live}" onclick="camLiveStamp(this)" title="Štítek vlevo dole v živém obraze. Snímky a záznamy se nastavují zvlášť v kartě Obraz.">${icon('clock')}Čas v obraze</button>`:''}
       </div>
       <div class="tiny muted" style="margin-top:10px">${esc(info.resolution||res)} · ${esc(info.fps||fps)} fps · náhled ${esc(info.preview_fps||pfps)} fps${info.motion_count?` · pohyb ${info.motion_count}×`:''}</div>
     </section>`;
@@ -1277,7 +1309,7 @@ PAGES.camera=async el=>{
   } else if(!running) liveCard=`<section class="card"><div class="cam"><div class="cam-msg">${icon('camera')}Kamera není spuštěná</div></div></section>`;
   else liveCard=lockedPage('view_stream');
   el.innerHTML=modHeader('camera')+`<div class="stack"><div class="grid">${liveCard}
-    ${hasPerm('config')?card('Detekce pohybu','search',`
+    ${look?cardRo('config:camera','Detekce pohybu','search',`
       ${tg('mot-en',mot.enabled,'Detekce pohybu','Při pohybu uloží snímek a pošle událost camera.motion.',`keep(this,saveCfg('camera',{'motion.enabled':this.checked}))`)}
       ${tg('mot-rec',mot.record,'Při pohybu uložit videoklip',`Klip začne ${esc(clip.pre_seconds)} s před pohybem. Další pohyb klip prodlouží.`,`keep(this,saveCfg('camera',{'motion.record':this.checked}))`)}
       <div class="tg"><div class="tg-t"><b>Oblasti detekce</b><span>${znSummary(mot.zones)}</span></div>
@@ -1288,7 +1320,7 @@ PAGES.camera=async el=>{
         ${fld('Klip — sekund před',inp('clip-pre',clip.pre_seconds,'type="number" min="0" max="60" inputmode="numeric" onchange="numSave(this,\'camera\',\'clips.pre_seconds\')"'),'Drží se v paměti RPi.')}
         ${fld('Klip — sekund po',inp('clip-post',clip.post_seconds,'type="number" min="1" max="120" inputmode="numeric" onchange="numSave(this,\'camera\',\'clips.post_seconds\')"'))}</div>
       <div class="note small" style="margin-top:10px">Klip jde spustit i z automatizace akcí <code>camera:clip</code> (nebo <code>camera:clip:60</code> = 60 s po), třeba při krmení.</div>`):''}
-    ${hasPerm('config')?card('Zvuk','volume',`
+    ${look?cardRo('config:camera','Zvuk','volume',`
       ${tg('aud-en',aud.enabled,'Mikrofon kamery','Živý poslech a zvuk v klipech i ručním nahrávání. Vytíží asi 30 % jednoho jádra RPi.',`keep(this,saveCfg('camera',{'audio.enabled':this.checked})).then(()=>setTimeout(()=>{if(page==='camera')render();},2500))`)}
       <div class="tg"><div class="tg-t"><b>Citlivost mikrofonu</b><span>Při chrastění nebo přebuzení sniž.</span></div><b id="aud-gv">${esc(aud.gain)} %</b></div>
       <input type="range" min="0" max="100" value="${esc(aud.gain)}" oninput="$('#aud-gv').textContent=this.value+' %'" onchange="saveCfg('camera',{'audio.gain':+this.value})" aria-label="Citlivost mikrofonu">
@@ -1297,10 +1329,10 @@ PAGES.camera=async el=>{
       <div class="btns" id="spk" style="margin:0"><div class="skel" style="flex:1;height:40px"></div></div>`:''}`):''}
     </div>
     ${ctl?camCtlCard(ctl,info.timestamp):''}
-    ${hasPerm('files')?`<section class="card"><div class="ch"><h3>${icon('file')}Soubory</h3><div class="ch-act">
+    ${hasPerm('files_view')?`<section class="card"><div class="ch"><h3>${icon('file')}Soubory</h3><div class="ch-act">
       <div class="tabs"><button id="tab-recordings" onclick="loadFiles('recordings')">Nahrávky</button><button id="tab-snapshots" onclick="loadFiles('snapshots')">Snímky</button></div>
       ${btnI('refresh','loadFiles()','Obnovit')}</div></div><div id="files"><div class="skel"></div></div></section>`:''}
-    ${hasPerm('config')?card('Nastavení kamery','sliders',`
+    ${look?cardRo('config:camera','Nastavení kamery','sliders',`
       <div class="fg">
         ${fld('Zařízení (/dev/videoX)',inp('cam-dev',cfg.device??0,'type="number" min="0" inputmode="numeric"'))}
         ${fld('Port streamu',inp('cam-port',cfg.stream_port??8080,'type="number" min="1" max="65535" inputmode="numeric"'))}
@@ -1309,17 +1341,17 @@ PAGES.camera=async el=>{
         ${fld('FPS náhledu',sel('cam-pfps',[2,3,5,10,15],pfps,true),'Méně = nižší zátěž CPU')}
         ${fld('Délka segmentu (min)',inp('cam-seg',cfg.segment_minutes??10,'type="number" min="1" inputmode="numeric"'))}
         ${fld('Mazat po (dnech)',inp('cam-ret',cfg.retention_days??7,'type="number" min="0" inputmode="numeric"'),'0 = nikdy nemazat')}
-        ${fld('Složka nahrávek',inp('cam-rdir',cfg.record_dir||'~/recordings'))}
-        ${fld('Složka snímků',inp('cam-sdir',cfg.snapshot_dir||'~/snapshots'))}
+        ${fld('Složka nahrávek',inp('cam-rdir',cfg.record_dir||'~/recordings',dis('console')))}
+        ${fld('Složka snímků',inp('cam-sdir',cfg.snapshot_dir||'~/snapshots',dis('console')))}
       </div>
       ${tg('cam-rec',cfg.record!==false,'Nepřetržité nahrávání','Ukládá záznam po segmentech (vyžaduje kameru s MJPEG výstupem).')}
       <div class="btns"><button class="btn pri" onclick="saveCam(this)">Uložit</button><span class="tiny muted" style="align-self:center">Změny se projeví po restartu modulu.</span></div>`):''}
   </div>`;
   after(el,()=>{
     if(S.camera&&S.camera.mode===mode)camLive();       // says why there is no picture right away
-    if(hasPerm('files')){_camFilesAll=false;loadFiles(_camFolder);}
-    spkLoad();
-    cleanups.push(()=>{const img=$('#cam-live');if(img){img.removeAttribute('src');img.remove();}camAudioStop();camTalkStop();});
+    if(hasPerm('files_view')){_camFilesAll=false;loadFiles(_camFolder);}
+    spkLoad();zmInit();
+    cleanups.push(()=>{const img=$('#cam-live');if(img){if(document.body.classList.contains('cam-full'))camFull(false);img.removeAttribute('src');img.remove();}camAudioStop();camTalkStop();});
   });
 };
 // Obraz kamery (V4L2): ostření, expozice, jas… – uloží se do configu a hned se použijí.
@@ -1333,7 +1365,7 @@ function camCtlCard(ctl,ts){
   // Expozice: posuvník je logaritmický (2 – 5000 × 100 µs), lineární by byl u krátkých časů nepoužitelný.
   const ex=h.exposure_time_absolute,exMin=Math.max(ex?.min||1,1),exMax=ex?.max||5000;
   const exPos=v=>Math.round(1000*Math.log(Math.max(v,exMin)/exMin)/Math.log(exMax/exMin));
-  return card('Obraz','sliders',`
+  return card('Obraz','sliders',`${ro('config:camera',`
     ${ctl.error?`<div class="note err small">${esc(ctl.error)}</div>`:''}
     <div class="ctl-cols"><div class="ctl-col">
     ${has('focus_auto')?tg('ctl-fa',c.focus_auto,'Automatické ostření','Vypni a nastav ostření ručně, když kamera „pumpuje“.',`keep(this,camCtl('focus_auto',this.checked,true))`):''}
@@ -1346,10 +1378,10 @@ function camCtlCard(ctl,ts){
     ${has('contrast')?rng('contrast','Kontrast','',c.contrast??128,false):''}
     </div></div>
     ${has('power_line')?`<div class="fg ctl-pl" style="margin-top:10px">${fld('Frekvence sítě',sel('ctl-pl',[['50','50 Hz (Evropa)'],['60','60 Hz'],['0','Vypnuto']],String(c.power_line??50)).replace('<select ',`<select onchange="camCtl('power_line',+this.value)" `),'Proti blikání pod zářivkami / LED.')}</div>`:''}
-    ${ts?tg('cam-ts',ts.on,'Datum a čas v obraze','Štítek vlevo dole přímo v obraze, takže je i ve snímcích a záznamech.','camStamp(this)')+`<div id="cam-ts-n">${camStampNote(ts)}</div>`:''}
-    <div class="btns"><button class="btn" onclick="camCtlReset(this)">${icon('refresh')}Výchozí</button></div>`);
+    `)}${ts?ro('admin',tg('cam-ts',ts.on,'Datum a čas v záznamech','Štítek vlevo dole přímo v obraze snímků, klipů a nahrávek. Živý obraz má svůj vypínač přímo u sebe. Obojí mění jen Admin.','camStamp(this)'))+`<div id="cam-ts-n">${camStampNote(ts)}</div>`:''}
+    <div class="btns"><button class="btn" ${dis('config:camera')} onclick="camCtlReset(this)">${icon('refresh')}Výchozí</button></div>`,may('config:camera')?'':roBadge('config'));
 }
-const camStampNote=ts=>ts.on&&ts.supported===false?`<div class="note small">${icon('alert')} Do obrazu téhle kamery se datum a čas vložit nedá.</div>`:'';
+const camStampNote=ts=>ts.on&&ts.supported===false?`<div class="note small">${icon('alert')} ${NO_STAMP}</div>`:'';
 async function camStamp(sw){
   const on=sw.checked;
   if(!await saveCfg('camera',{timestamp:on})){sw.checked=!on;return;}
@@ -1435,7 +1467,64 @@ function znDraw(){
 function znFlip(i){ZN.list[i].mode=ZN.list[i].mode==='ignore'?'watch':'ignore';znDraw();}
 function znDel(i){ZN.list.splice(i,1);znDraw();}
 async function znSave(btn){if(await saveCfg('camera',{'motion.zones':ZN.list},btn,'Oblasti uloženy')){closeSheet();render();}}
-let _camCard=null,_camTalk=false;
+let _camCard=null,_camTalk=false,_camStamp=null;
+const NO_STAMP='Do obrazu téhle kamery se datum a čas vložit nedá.';
+/** the label in the live picture only, an admin decides about it */
+async function camLiveStamp(btn){
+  const on=!btn.classList.contains('ok');
+  if(!await busy(btn,()=>saveCfg('camera',{timestamp_live:on})))return;
+  if(_camStamp)_camStamp.live=on;
+  btn.classList.toggle('ok',on);btn.setAttribute('aria-pressed',on);
+  if(!on)return;
+  await pause(2500);const r=await API.call('camera','get_status_info');        // the next pictures show whether it works
+  if(r.ok&&r.result.timestamp?.supported===false)toast(NO_STAMP,'err');
+}
+// ── bigger live picture: + and −, two fingers, double click, Ctrl + wheel; an enlarged one is moved by dragging ──
+const ZM={k:1,x:0,y:0,p:new Map(),tap:0};
+function zmDraw(){
+  const i=$('#cam-live'),b=i&&i.parentNode;if(!i)return;
+  const W=b.clientWidth,H=b.clientHeight,r=Math.min(W/(i.naturalWidth||W),H/(i.naturalHeight||H));
+  const lim=(size,box)=>Math.max(0,(size*r*ZM.k-box)/2),lx=lim(i.naturalWidth||W,W),ly=lim(i.naturalHeight||H,H);
+  ZM.x=Math.max(-lx,Math.min(lx,ZM.x));ZM.y=Math.max(-ly,Math.min(ly,ZM.y));
+  i.style.transform=ZM.k===1?'':`translate(${ZM.x}px,${ZM.y}px) scale(${ZM.k})`;
+  b.classList.toggle('in',ZM.k>1);const o=$('#zm-out');if(o)o.hidden=ZM.k===1;
+}
+/** *f* times bigger, what is at the point (from the middle of the box) stays there */
+function zmStep(f,px=0,py=0){
+  const k=Math.max(1,Math.min(8,ZM.k*f)),q=k/ZM.k;
+  ZM.x=px-(px-ZM.x)*q;ZM.y=py-(py-ZM.y)*q;ZM.k=k<1.02?1:k;zmDraw();
+}
+function zmAt(e){const r=$('#cam-live').parentNode.getBoundingClientRect();return [e.clientX-r.left-r.width/2,e.clientY-r.top-r.height/2];}
+function zmInit(){
+  const b=$('#cam-live')?.parentNode;Object.assign(ZM,{k:1,x:0,y:0});ZM.p.clear();if(!b)return;
+  b.classList.add('zm');
+  const tool=e=>e.target.closest('button');
+  b.addEventListener('wheel',e=>{if(ZM.k===1&&!e.ctrlKey&&!b.classList.contains('full'))return;
+    e.preventDefault();zmStep(Math.exp(-Math.max(-.25,Math.min(.25,e.deltaY*(e.ctrlKey?.01:.002)))),...zmAt(e));},{passive:false});
+  b.addEventListener('dblclick',e=>{if(!tool(e))ZM.k>1?zmStep(0):zmStep(2.5,...zmAt(e));});
+  b.addEventListener('pointerdown',e=>{if(tool(e)||e.button)return;ZM.p.set(e.pointerId,zmAt(e));if(ZM.k>1||ZM.p.size>1)try{b.setPointerCapture(e.pointerId);}catch(x){}});
+  b.addEventListener('pointermove',e=>{
+    const was=ZM.p.get(e.pointerId);if(!was)return;
+    const now=zmAt(e),o=[...ZM.p].find(([id])=>id!==e.pointerId)?.[1];
+    ZM.p.set(e.pointerId,now);
+    if(o){                                      // two fingers: move with their middle, enlarge with their distance
+      const d=(a,c)=>Math.hypot(a[0]-c[0],a[1]-c[1])||1,m0=[(was[0]+o[0])/2,(was[1]+o[1])/2],m1=[(now[0]+o[0])/2,(now[1]+o[1])/2];
+      ZM.x+=m1[0]-m0[0];ZM.y+=m1[1]-m0[1];zmStep(d(now,o)/d(was,o),...m1);
+    }else if(ZM.k>1){ZM.x+=now[0]-was[0];ZM.y+=now[1]-was[1];zmDraw();}
+  });
+  for(const t of ['pointerup','pointercancel','pointerleave'])b.addEventListener(t,e=>ZM.p.delete(e.pointerId));
+}
+/** the whole screen, or (an iPhone can't do that) the whole window */
+function camFull(on){
+  const b=$('#cam-live')?.parentNode;if(!b)return;
+  on=typeof on==='boolean'?on:!b.classList.contains('full');
+  b.classList.toggle('full',on);document.body.classList.toggle('cam-full',on);
+  if(on)b.requestFullscreen?.().catch(()=>{});else if(document.fullscreenElement)document.exitFullscreen();
+  zmStep(0);
+}
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement)camFull(false);else zmDraw();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.body.classList.contains('cam-full'))camFull(false);});
+window.addEventListener('resize',()=>{if(ZM.k>1)zmDraw();});
 function camErr(msg){const i=$('#cam-live'),e=$('#cam-err'),t=$('#cam-err-t');if(!e)return;
   msg=msg||'Obraz z kamery se nepodařilo načíst';if(t&&t.dataset.m!==msg){t.dataset.m=msg;t.textContent=msg;}
   i.style.display='none';e.style.display='flex';}
@@ -1443,7 +1532,7 @@ function camErr(msg){const i=$('#cam-live'),e=$('#cam-err'),t=$('#cam-err-t');if
 function camLive(){
   const c=S.camera,box=$('#cam-card');if(!box||!c||!_camCard)return;
   if(c.mode!==box.dataset.mode){              // changed by the app, a rule or a button
-    camAudioStop();camTalkStop();box.outerHTML=_camCard(c.mode,{is_recording:c.is_recording});return;}
+    camAudioStop();camTalkStop();camFull(false);box.outerHTML=_camCard(c.mode,{is_recording:c.is_recording});zmInit();return;}
   recBtn(c.is_recording);
   if(c.mode==='home')return;
   const why=c.problem||(c.frame_age_s==null?'Čekám na obraz…':c.frame_age_s>10?'Kamera teď neposílá obraz':'');
@@ -1583,7 +1672,7 @@ async function spkLoad(){
   el.innerHTML=sel('spk-s',[['',`Automaticky (${d.automatic?trRaw(d.automatic):'nic není připojené'})`],
     ...d.speakers.map(s=>[s.id,trRaw(s.name)+(kind[s.kind]||'')+(s.connected?'':' · nepřipojeno')])],d.device)
     .replace('<select ',`<select style="flex:1;min-width:180px" data-was="${esc(d.device)}" aria-label="Reproduktor pro interkom" onchange="spkSet(this)" `)
-    +`<button class="btn" onclick="spkTest(this)">${icon('volume')}Vyzkoušet</button>`;
+    +`<button class="btn" ${dis('talk','modules:camera')} onclick="spkTest(this)">${icon('volume')}Vyzkoušet</button>`;
 }
 async function spkSet(s){if(await saveCfg('camera',{'intercom.device':s.value}))s.dataset.was=s.value;else s.value=s.dataset.was;}
 async function spkTest(btn){
@@ -1638,10 +1727,10 @@ function renderFiles(){
   const rest=d.files.length-shown.length;
   const more=rest>0?`<div class="btns" style="margin-top:10px"><button class="btn" onclick="showAllFiles()">Zobrazit více (${rest})</button></div>`:'';
   if(_camFolder==='snapshots'){
-    el.innerHTML=head+`<div class="thumbs">${shown.map(f=>`<div class="thumb"><a href="${esc(dl(f))}&inline=1" target="_blank" rel="noopener"><img loading="lazy" src="${esc(dl(f))}&inline=1" alt="${esc(f.name)}"></a><div class="ta"><a class="btn sm ic" href="${esc(dl(f))}" aria-label="Stáhnout">${icon('download')}</a>${btnI('trash',`delFile(${ja(f.path)})`,'Smazat')}</div></div>`).join('')}</div>`+more;
+    el.innerHTML=head+`<div class="thumbs">${shown.map(f=>`<div class="thumb"><a href="${esc(dl(f))}&inline=1" target="_blank" rel="noopener"><img loading="lazy" src="${esc(dl(f))}&inline=1" alt="${esc(f.name)}"></a><div class="ta"><a class="btn sm ic" href="${esc(dl(f))}" aria-label="Stáhnout">${icon('download')}</a>${btnI('trash',`delFile(${ja(f.path)})`,'Smazat','sm','files')}</div></div>`).join('')}</div>`+more;
   } else {
     el.innerHTML=head+listOr(shown.map(f=>li('video',raw(f.name),`${esc(dec(f.size_str))} · ${new Date(f.mtime*1000).toLocaleString(RPI_LOC)}`,
-      `<a class="btn sm ic" href="${esc(dl(f))}" aria-label="Stáhnout" title="Stáhnout">${icon('download')}</a>${btnI('trash',`delFile(${ja(f.path)})`,'Smazat')}`)),'')+more;
+      `<a class="btn sm ic" href="${esc(dl(f))}" aria-label="Stáhnout" title="Stáhnout">${icon('download')}</a>${btnI('trash',`delFile(${ja(f.path)})`,'Smazat','sm','files')}`)),'')+more;
   }
 }
 async function delFile(path){
@@ -1659,8 +1748,8 @@ async function saveCam(btn){
 // ── Media ─────────────────────────────────────────────────────────────────────
 let _aoMode='default';
 PAGES.media=async el=>{
-  if(!hasPerm('modules')){el.innerHTML=modHeader('media')+lockedPage('modules');return;}
-  const cfg=hasPerm('config')?await API.cfg('media'):{};
+  if(!hasPerm('read:media')){el.innerHTML=modHeader('media')+lockedPage('read');return;}
+  const cfg=await API.cfg('media'),set=COVER;
   const bt=cfg.bluetooth||{},dac=cfg.usb_dac||{},sp=cfg.spotify||{},mpd=cfg.mpd||{},cr=cfg.cast_receiver||{};
   let song='—',state='stop',volume=cfg.volume??80,artist='',random=false,sfile='',sink=null;
   if(isRunning('media')){
@@ -1675,7 +1764,7 @@ PAGES.media=async el=>{
   el.innerHTML=modHeader('media')+`<div class="stack">${needRunning('media','Přehrávání')}
     <div class="grid">
     <div class="stack">
-    <section class="card"><div class="player"><div class="player-art${sfile?' pick':''}" id="mp-art" data-file="${esc(sfile)}" onclick="coverMenu()" title="${sfile?'Změnit obal písničky':''}">${icon('music')}${coverImg(sfile)}</div>
+    <section class="card">${ro('modules:media',`<div class="player"><div class="player-art${sfile?' pick':''}" id="mp-art" data-file="${esc(sfile)}" onclick="coverMenu()" title="${sfile?'Změnit obal písničky':''}">${icon('music')}${coverImg(sfile)}</div>
       <div class="player-i"><div class="player-t" id="mp-title" translate="no">${esc(song)}</div><div class="small muted" id="mp-sub">${esc(STATE[state]||state)}${artist&&artist!==song?' · '+raw(artist):''}</div></div>
       <div class="pctl"><button class="pbtn" onclick="mediaCmd('prev_track')" aria-label="Předchozí">${icon('prev')}</button>
       <button class="pbtn main" id="mp-pp" onclick="mediaToggle()" aria-label="Přehrát / pauza">${icon(state==='play'?'pause':'play')}</button>
@@ -1690,45 +1779,45 @@ PAGES.media=async el=>{
       <div class="seek" id="mp-seek-row" style="display:none"><span id="mp-el">0:00</span><input type="range" id="mp-seek" min="0" max="100" value="0" step="1" oninput="_seekDrag=true;$('#mp-el').textContent=mmss(this.value)" onchange="mediaSeek(this)" aria-label="Pozice ve skladbě"><span id="mp-du">0:00</span></div>
       <div class="vol-row" style="margin-top:14px"><span class="vol-l">${icon('volume')}<span id="vol-lbl">Hlasitost</span></span><input type="range" min="0" max="100" value="${volume}" oninput="volShow(this,'vol-v')" onchange="run('media','set_volume',[+this.value])" aria-label="Hlasitost přehrávače"><b id="vol-v" class="vol-v">${volume} %</b></div>
       <div class="vol-row" id="spvol-row" style="display:none"><span class="vol-l">${icon('music')}<span>Spotify</span></span><input type="range" min="0" max="100" value="0" id="spvol" oninput="_spVolDrag=true;volShow(this,'spvol-v')" onchange="spVolSet(this)" aria-label="Hlasitost Spotify Soloist"><b id="spvol-v" class="vol-v">…</b></div>
-      ${_aoMode==='bt'?`<div class="vol-row" id="btvol-row"><span class="vol-l">${icon('bt')}<span>Reproduktor</span></span><input type="range" min="0" max="100" value="${bt.volume??0}" id="btvol" disabled oninput="volShow(this,'btvol-v')" onchange="btVolSet(this)" aria-label="Hlasitost Bluetooth reproduktoru"><b id="btvol-v" class="vol-v">${bt.volume!=null?bt.volume+' %':'…'}</b></div>`:''}
+      ${_aoMode==='bt'?`<div class="vol-row" id="btvol-row"><span class="vol-l">${icon('bt')}<span>Reproduktor</span></span><input type="range" min="0" max="100" value="${bt.volume??0}" id="btvol" disabled oninput="volShow(this,'btvol-v')" onchange="btVolSet(this)" aria-label="Hlasitost Bluetooth reproduktoru"><b id="btvol-v" class="vol-v">${bt.volume!=null?bt.volume+' %':'…'}</b></div>`:''}`)}
     </section>
-      ${card('Fronta','list',`<div id="queue"><div class="skel" style="height:80px"></div></div>`,`<span class="tiny muted" id="q-count"></span><span id="q-clear">${btnI('trash','queueClear()','Vymazat frontu')}</span>`)}
+      ${cardRo('modules:media','Fronta','list',`<div id="queue"><div class="skel" style="height:80px"></div></div>`,`<span class="tiny muted" id="q-count"></span><span id="q-clear">${btnI('trash','queueClear()','Vymazat frontu','sm','modules:media')}</span>`)}
       ${card('Internetová rádia','radio',`<div id="radio-list" class="scroll-list">${listOr((cfg.radio_stations||[]).map(r=>li('radio',raw(r.name)+(isDash(r.url)?' <span class="badge warn plain" title="DASH stream na Pi Zero po chvíli vypadne">nespolehlivé</span>':''),raw(r.url),
-        `${btnI('play',`mediaRadio(${ja(r.name)})`,'Přehrát','sm ok')}${btnI('trash',`removeRadio(${ja(r.name)})`,'Odebrat')}`)),'Žádné stanice')}</div>
-        <div class="sep"></div><div class="fg">${fld('Název',inp('radio-n','','placeholder="Radiožurnál"'))}${fld('URL streamu',inp('radio-u','','placeholder="https://…" inputmode="url"'),'Přímý MP3/AAC stream. Adresy najdeš na radio-browser.info.')}</div>
-        <div class="btns"><button class="btn pri" onclick="addRadio()">${icon('plus')}Přidat stanici</button></div>`)}
+        `${btnI('play',`mediaRadio(${ja(r.name)})`,'Přehrát','sm ok','modules:media')}${btnI('trash',`removeRadio(${ja(r.name)})`,'Odebrat','sm',set)}`)),'Žádné stanice')}</div>
+        <div class="sep"></div>${ro(set,`<div class="fg">${fld('Název',inp('radio-n','','placeholder="Radiožurnál"'))}${fld('URL streamu',inp('radio-u','','placeholder="https://…" inputmode="url"'),'Přímý MP3/AAC stream. Adresy najdeš na radio-browser.info.')}</div>
+        <div class="btns"><button class="btn pri" onclick="addRadio()">${icon('plus')}Přidat stanici</button></div>`)}`)}
     </div>
-      ${card('Knihovna','folder',`<div class="row" style="margin-bottom:10px"><label class="chk small" title="Když dohraje poslední písnička ve frontě, pokračuje další z knihovny"><span class="switch"><input type="checkbox" ${cfg.autoplay_library!==false?'checked':''} onchange="keep(this,run('media','set_autoplay',[this.checked],this.checked?'Po frontě pokračuje knihovna':'Po frontě přehrávání skončí'))" ${isRunning('media')?'':'disabled'}><span></span></span>Pokračovat knihovnou</label><label class="chk small"><span class="switch"><input type="checkbox" ${random?'checked':''} onchange="keep(this,run('media','set_random',[this.checked],this.checked?'Náhodné pořadí zapnuto':'Náhodné pořadí vypnuto'))" ${isRunning('media')?'':'disabled'}><span></span></span>Náhodně</label></div><div id="lib"></div>`,isRunning('media')?`<button class="btn sm ok" onclick="libPlay(_libPath)">${icon('play')}Přehrát vše</button>${btnI('refresh','libUpdate(this)','Aktualizovat knihovnu')}`:'')}
+      ${card('Knihovna','folder',`<div class="row" style="margin-bottom:10px"><label class="chk small" title="Když dohraje poslední písnička ve frontě, pokračuje další z knihovny"><span class="switch"><input type="checkbox" ${cfg.autoplay_library!==false?'checked':''} onchange="keep(this,run('media','set_autoplay',[this.checked],this.checked?'Po frontě pokračuje knihovna':'Po frontě přehrávání skončí'))" ${isRunning('media')&&may(set)?'':'disabled'}><span></span></span>Pokračovat knihovnou</label><label class="chk small"><span class="switch"><input type="checkbox" ${random?'checked':''} onchange="keep(this,run('media','set_random',[this.checked],this.checked?'Náhodné pořadí zapnuto':'Náhodné pořadí vypnuto'))" ${isRunning('media')&&may('modules:media')?'':'disabled'}><span></span></span>Náhodně</label></div><div id="lib"></div>`,isRunning('media')?`<button class="btn sm ok" ${dis('modules:media')} onclick="libPlay(_libPath)">${icon('play')}Přehrát vše</button>${btnI('refresh','libUpdate(this)','Aktualizovat knihovnu','sm','modules:media')}`:'')}
     </div>
     <details class="more" id="media-more" ${_mediaMoreOpen()?'open':''} ontoggle="_mediaMoreSave(this.open)"><summary>${icon('sliders')}<span>Nastavení přehrávání</span><span class="sub">výstup zvuku · Spotify · MPD · Cast</span>${icon('chev','chev')}</summary>
     <div class="stack" style="margin-top:14px">
     <div class="grid">
-      ${card('Zvukový výstup','volume',`
+      ${card('Zvukový výstup','volume',`${ro('config:media',`
         <div class="seg">
           <div class="seg-b" id="ao-default" onclick="selectAO('default')">${icon('volume')}<b>Výchozí</b><span>ALSA default</span></div>
           <div class="seg-b" id="ao-dac" onclick="selectAO('dac')">${icon('cpu')}<b>USB DAC</b><span>${esc(dac.card||'auto')}</span></div>
           <div class="seg-b" id="ao-bt" onclick="selectAO('bt')">${icon('bt')}<b>Bluetooth</b><span>${esc(bt.mac?bt.mac.slice(-8):'nespárováno')}</span></div>
         </div>
         <div id="ao-dac-s" style="display:none;margin-top:14px">${fld('Název karty DACu',inp('dac-card',dac.card||'','placeholder="prázdné = první USB karta"'))}
-          <div class="btns"><button class="btn sm" onclick="listCards()">${icon('search')}Zvukové karty</button></div><div id="cards-list" style="margin-top:8px"></div></div>
-        <div id="ao-bt-s" style="display:none;margin-top:14px">${fld('MAC adresa reproduktoru',inp('bt-mac',bt.mac||'','placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters"'))}
-          <div class="btns"><button class="btn ok" onclick="btScan(this)">${icon('search')}Hledat zařízení</button><button class="btn" onclick="btConnect(this)">${icon('link')}Připojit</button><button class="btn danger" onclick="run('media','bt_disconnect',[],'Odpojeno')">Odpojit</button></div>
+          <div class="btns"><button class="btn sm" onclick="listCards()">${icon('search')}Zvukové karty</button></div><div id="cards-list" style="margin-top:8px"></div></div>`)}
+        <div id="ao-bt-s" style="display:none;margin-top:14px">${ro(set,fld('MAC adresa reproduktoru',inp('bt-mac',bt.mac||'','placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters"')))}
+          <div class="btns"><button class="btn ok" ${dis('modules:media')} onclick="btScan(this)">${icon('search')}Hledat zařízení</button><button class="btn" ${dis('modules:media')} onclick="btConnect(this)">${icon('link')}Připojit</button><button class="btn danger" ${dis('modules:media')} onclick="run('media','bt_disconnect',[],'Odpojeno')">Odpojit</button></div>
           <div id="bt-scan-out" style="margin-top:10px"></div></div>
-        <div class="btns"><button class="btn pri" onclick="saveAudioOut(this)">Uložit výstup</button></div>`)}
-      ${card('Bluetooth přijímač','bt',`<div id="btrx"><div class="skel" style="height:60px"></div></div>`)}
-      ${card('Spotify Connect','music',`
+        <div class="btns"><button class="btn pri" ${dis('config:media')} onclick="saveAudioOut(this)">Uložit výstup</button></div>`,may('config:media')?'':roBadge('config'))}
+      ${cardRo(set,'Bluetooth přijímač','bt',`<div id="btrx"><div class="skel" style="height:60px"></div></div>`)}
+      ${cardRo('config:media','Spotify Connect','music',`
         ${tg('sp-en',sp.enabled,'Zapnuto',`V aplikaci Spotify se objeví jako „${esc(sp.name||'RPIcore')}“.`)}
         <div class="fg" style="margin-top:6px">${fld('Název zařízení',inp('sp-name',sp.name||'RPIcore'))}${sp.engine==='soloist'?fld('Kvalita',`<div class="small muted" style="padding:8px 0">Spotify Soloist kvalitu nevolí – řídí ji aplikace Spotify (Nastavení › Kvalita zvuku, u Premium až Lossless).</div><input type="hidden" id="sp-br" value="${esc(sp.bitrate||320)}">`):fld('Datový tok (librespot)',sel('sp-br',[[96,'96 kb/s – úsporná'],[160,'160 kb/s – normální'],[320,'320 kb/s – velmi vysoká']],sp.bitrate||320))}</div>
         <div class="btns"><button class="btn pri" onclick="saveSpotify(this)">Uložit</button></div>
         <div id="sp-eng" style="margin-top:14px"></div>`,'','','g-row')}
     </div>
     <div class="grid">
-      ${card('MPD knihovna','hdd',`<div class="fg">${fld('Složka s hudbou',inp('mpd-dir',mpd.music_dir||'~/Music'))}${fld('Port',inp('mpd-port',mpd.port||6600,'type="number" inputmode="numeric"'))}</div>
-        <div class="btns"><button class="btn pri" onclick="saveMPD(this)">Uložit</button><button class="btn" onclick="run('media','update_library',[],'Knihovna se aktualizuje')">${icon('refresh')}Přeskenovat</button></div>`)}
+      ${card('MPD knihovna','hdd',`${ro('console',`<div class="fg">${fld('Složka s hudbou',inp('mpd-dir',mpd.music_dir||'~/Music'))}${fld('Port',inp('mpd-port',mpd.port||6600,'type="number" inputmode="numeric"'))}</div>`)}
+        <div class="btns"><button class="btn pri" ${dis('console')} onclick="saveMPD(this)">Uložit</button><button class="btn" ${dis('modules:media')} onclick="run('media','update_library',[],'Knihovna se aktualizuje')">${icon('refresh')}Přeskenovat</button></div>`,may('console')?'':roBadge('console'))}
     ${card('Cast přijímač (experimentální)','cast',`<div class="note warn small">go2rtc umí Cast jen omezeně — Google Home ho nemusí nabídnout jako reproduktor. Pro hudbu z telefonu je spolehlivější Spotify Connect.</div>
       <div class="row" style="margin-top:12px"><span id="cast-rx-badge" class="badge">—</span><span id="cast-rx-name" class="small muted"></span></div>
-      <div class="fg" style="margin-top:10px">${fld('Název přijímače',inp('cast-rx-name-inp',cr.name||'RPIcore Speaker'))}</div>
-      <div class="btns"><button class="btn ok" onclick="castRxStart()">${icon('play')}Spustit</button><button class="btn danger" onclick="castRxStop()">${icon('stop')}Zastavit</button></div>`)}
+      <div class="fg" style="margin-top:10px">${ro('config:media',fld('Název přijímače',inp('cast-rx-name-inp',cr.name||'RPIcore Speaker')))}</div>
+      <div class="btns"><button class="btn ok" ${dis('modules:media')} onclick="castRxStart()">${icon('play')}Spustit</button><button class="btn danger" ${dis('modules:media')} onclick="castRxStop()">${icon('stop')}Zastavit</button></div>`)}
     </div>
     </div></details>
   </div>`;
@@ -1762,13 +1851,14 @@ function libDraw(){
   box.innerHTML=listOr(items.map(i=>{
     if(i.directory)
       return li('folder',`<a href="#" onclick="libLoad(${ja(i.directory)});return false">${raw(name(i))}</a>`,'složka',
-        btnI('play',`libPlay(${ja(i.directory)})`,'Přehrát složku','sm ok')+btnI('plus',`libQueue(${ja(i.directory)})`,'Přidat do fronty'));
-    return `<div class="li"><div class="li-ic cov" onclick="coverPick(${ja(i.file)})" title="Změnit obal">${icon('music')}${coverImg(i.file)}</div>
+        btnI('play',`libPlay(${ja(i.directory)})`,'Přehrát složku','sm ok','modules:media')+btnI('plus',`libQueue(${ja(i.directory)})`,'Přidat do fronty','sm','modules:media'));
+    return `<div class="li"><div class="li-ic cov" ${may(COVER)?`onclick="coverPick(${ja(i.file)})" title="Změnit obal"`:'style="cursor:default"'}>${icon('music')}${coverImg(i.file)}</div>
       <div class="li-main"><div class="li-t" translate="no">${esc(name(i))}</div><div class="li-s">${[i.album?raw(i.album):'',dur(i.duration||i.time)].filter(Boolean).join(' · ')}</div></div>
-      <div class="li-act">${btnI('play',`libPlayAt(${_libShown.indexOf(i.file)})`,'Přehrát','sm ok')+btnI('plus',`libQueue(${ja(i.file)})`,'Přidat do fronty')}</div></div>`;
+      <div class="li-act">${btnI('play',`libPlayAt(${_libShown.indexOf(i.file)})`,'Přehrát','sm ok','modules:media')+btnI('plus',`libQueue(${ja(i.file)})`,'Přidat do fronty','sm','modules:media')}</div></div>`;
   }),q?'Nic nenalezeno':'Prázdné — nahraj hudbu do ~/Music a klikni na Aktualizovat knihovnu.');
 }
 let _libShown=[];
+const COVER=['modules:media','config:media'];
 async function libPlay(p){if(await run('media','play_file',[p||''],'Přehrávám')!==undefined)setTimeout(()=>{if(page==='media'){refreshStatus();queueLoad();}},500);}
 // klik pustí jen tuhle písničku; fronta za ní zůstane prázdná a po jejím konci pokračuje knihovna
 async function libPlayAt(i){if(i<0)return;if(await run('media','play_track',[_libShown[i]])!==undefined)setTimeout(()=>{if(page==='media'){refreshStatus();queueLoad();}},500);}
@@ -1798,9 +1888,9 @@ async function btRxLoad(r){
     ${r.streaming?`<div class="note" style="margin-top:10px">${icon('bt')} Hraje z telefonu <b translate="no">${esc(r.streaming.name)}</b>${r.streaming.title?': <span translate="no">'+esc(r.streaming.title)+'</span>':''}</div>`:''}
     <div class="note small" style="margin-top:10px">Když se RPIcore připojí ke svému Bluetooth reproduktoru, přijímač se vypne a telefony odpojí. Pi Zero má jedno rádio pro Wi-Fi i Bluetooth, obojí najednou by sekalo.</div>
     <div class="fg" style="margin-top:10px">${fld('Název pro telefony',inp('btrx-name',r.name||'RPIcore'))}</div>
-    <div class="btns"><button class="btn pri" onclick="btRxSave(this)">Uložit</button>${r.enabled&&!r.speaker_connected?(r.pairing?`<button class="btn" onclick="btRxCall(this,'bt_receiver_stop_pairing',[])">Skrýt</button>`:`<button class="btn ok" onclick="btRxCall(this,'bt_receiver_pair',[],'Teď v Bluetooth nastavení telefonu vyber „'+${ja(r.name||'RPIcore')}+'“ a potvrď párování')">${icon('search')}Spárovat nový telefon</button>`):''}</div>
+    <div class="btns"><button class="btn pri" onclick="btRxSave(this)">Uložit</button>${r.enabled&&!r.speaker_connected?(r.pairing?`<button class="btn" ${dis('modules:media')} onclick="btRxCall(this,'bt_receiver_stop_pairing',[])">Skrýt</button>`:`<button class="btn ok" ${dis('modules:media')} onclick="btRxCall(this,'bt_receiver_pair',[],'Teď v Bluetooth nastavení telefonu vyber „'+${ja(r.name||'RPIcore')}+'“ a potvrď párování')">${icon('search')}Spárovat nový telefon</button>`):''}</div>
     ${ph.length?`<div class="list" style="margin-top:12px">${ph.map(p=>li('bt',raw(p.name),esc(p.mac)+(p.streaming?' · hraje':p.connected?' · připojený':p.blocked?' · čeká na odpojení repráku':''),
-      (p.connected?`<button class="btn sm" onclick="btRxCall(this,'bt_receiver_disconnect',[${ja(p.mac)}],'Odpojeno')">Odpojit</button>`:'')+`<button class="btn sm danger" onclick="btRxForget(${ja(p.mac)},${ja(p.name)},this)">Zapomenout</button>`)).join('')}</div>`:''}`;
+      (p.connected?`<button class="btn sm" ${dis('modules:media')} onclick="btRxCall(this,'bt_receiver_disconnect',[${ja(p.mac)}],'Odpojeno')">Odpojit</button>`:'')+`<button class="btn sm danger" ${dis('modules:media')} onclick="btRxForget(${ja(p.mac)},${ja(p.name)},this)">Zapomenout</button>`)).join('')}</div>`:''}`;
   clearTimeout(_btRxT);
   if(page==='media')_btRxT=setTimeout(()=>btRxLoad(),r.pairing?3000:15000);
 }
@@ -2011,7 +2101,7 @@ async function spEngLoad(){
         Klíč nikomu neposílej. Buildy platí 90 dní – pak stačí znovu „Stáhnout / aktualizovat“.</div>
       <div class="fg" style="margin-top:8px">${fld('API klíč',inp('so-key','','type="password" autocomplete="off" placeholder="'+(so.has_key?'uložený – vyplň jen pro změnu':'vlož klíč')+'"'))}</div>
       <div class="btns"><button class="btn" onclick="soKeySave(this)">Uložit klíč</button>
-        <button class="btn ok" onclick="soInstall(this)">${icon('download')}${so.available?'Aktualizovat':'Stáhnout'} Soloist</button></div>
+        <button class="btn ok" ${dis('console')} onclick="soInstall(this)">${icon('download')}${so.available?'Aktualizovat':'Stáhnout'} Soloist</button></div>
     </details>
     <div class="note warn small" style="margin-top:8px">Přepnutí krátce přeruší hraní – v aplikaci Spotify pak znovu vyber zařízení.</div>`;
 }
@@ -2042,21 +2132,21 @@ async function castRxStop(){await run('media','cast_receiver_stop',[],'Přijíma
 
 // ── Network ───────────────────────────────────────────────────────────────────
 PAGES.network=async el=>{
-  if(!hasPerm('config')){el.innerHTML=modHeader('network')+lockedPage('config');return;}
+  if(!hasPerm('read:network')){el.innerHTML=modHeader('network')+lockedPage('read');return;}
   const cfg=await API.cfg('network');
   const ph=cfg.pihole||{},vpn=cfg.vpn||{},hs=cfg.hotspot||{};
   el.innerHTML=modHeader('network')+`<div class="stack"><div class="grid">
     ${card('Pi-hole','shield',`
       <div class="stats" id="ph-stats" style="grid-template-columns:repeat(2,minmax(0,1fr))"></div><div id="ph-note" style="margin:12px 0"></div>
-      ${fld('Upstream DNS servery',inp('ph-up',(ph.upstream_dns||['8.8.8.8','1.1.1.1']).join(', ')),'Oddělené čárkou.')}
-      ${fld('Heslo Pi-hole (v6, pro statistiky)',inp('ph-pw',ph.web_password||'','type="password" autocomplete="off"'))}
-      <div class="btns"><button class="btn pri" onclick="savePihole(this)">Uložit</button>
-        <button class="btn" onclick="piholeAct('gravity',this)">${icon('refresh')}Aktualizovat seznamy</button>
-        <button class="btn" onclick="piholeAct('disable',this)">Pauza 5 min</button>
-        <button class="btn" onclick="piholeAct('enable',this)">Zapnout</button>
+      ${ro('config:network',`${fld('Upstream DNS servery',inp('ph-up',(ph.upstream_dns||['8.8.8.8','1.1.1.1']).join(', ')),'Oddělené čárkou.')}
+      ${fld('Heslo Pi-hole (v6, pro statistiky)',inp('ph-pw',ph.web_password||'','type="password" autocomplete="off"'))}`)}
+      <div class="btns"><button class="btn pri" ${dis('config:network')} onclick="savePihole(this)">Uložit</button>
+        <button class="btn" ${dis('modules:network')} onclick="piholeAct('gravity',this)">${icon('refresh')}Aktualizovat seznamy</button>
+        <button class="btn" ${dis('modules:network')} onclick="piholeAct('disable',this)">Pauza 5 min</button>
+        <button class="btn" ${dis('modules:network')} onclick="piholeAct('enable',this)">Zapnout</button>
         <a class="btn ok" href="https://${esc(location.hostname)}/admin/" target="_blank" rel="noopener">${icon('ext')}Admin</a></div>
-      <div class="note small" style="margin-top:12px">Nemáš Pi-hole? Instalace je interaktivní: <code>curl -sSL https://install.pi-hole.net | bash</code>. Pak nastav v routeru DNS na <b>${esc(S.host.ip||location.hostname)}</b>.</div>`)}
-    ${card('WireGuard VPN','key',`
+      <div class="note small" style="margin-top:12px">Nemáš Pi-hole? Instalace je interaktivní: <code>curl -sSL https://install.pi-hole.net | bash</code>. Pak nastav v routeru DNS na <b>${esc(S.host.ip||location.hostname)}</b>.</div>`,may('config:network')?'':roBadge('config'))}
+    ${cardRo('console','WireGuard VPN','key',`
       ${tg('vpn-en',vpn.enabled,'VPN server','Telefon se připojí k RPi přes aplikaci WireGuard.')}<div id="vpn-state"></div>
       <div class="fg" style="margin-top:6px">
         ${fld('Rozhraní',inp('vpn-if',vpn.interface||'wg0'))}${fld('Port',inp('vpn-port',vpn.port||51820,'type="number" min="1" max="65535" inputmode="numeric"'))}
@@ -2066,15 +2156,15 @@ PAGES.network=async el=>{
       <div class="btns"><button class="btn pri" onclick="saveVPN(this)">Uložit</button><button class="btn ok" onclick="genPeer(this)">${icon('plus')}Nový klient</button></div>
       <div class="sep"></div><div id="vpn-peers">${listOr((vpn.peers||[]).map(p=>li('key',raw(p.name),esc(p.ip),btnI('trash',`removePeer(${ja(p.name)})`,'Odebrat'))),'Zatím žádní klienti')}</div>`)}
   </div><div class="grid">
-    ${card('Wi-Fi hotspot','wifi',`
+    ${cardRo('console','Wi-Fi hotspot','wifi',`
       <div class="note small">Potřebuje dvě rozhraní (eth0 pro internet + wlan0 pro hotspot).</div>
       ${tg('hs-en',hs.enabled,'Hotspot','')}<div id="hs-state"></div>
       <div class="fg">${fld('SSID',inp('hs-ssid',hs.ssid||'rpicore-hotspot'))}${fld('Heslo',inp('hs-pass',hs.password||'','type="password" autocomplete="new-password"'),'Min. 8 znaků.')}
         ${fld('Kanál',inp('hs-ch',hs.channel||6,'type="number" min="1" max="13" inputmode="numeric"'))}${fld('IP hotspotu',inp('hs-ip',hs.ip||'192.168.50.1'))}</div>
       <div class="btns"><button class="btn pri" onclick="saveHotspot(this)">Uložit</button><span class="tiny muted" style="align-self:center">Projeví se po restartu modulu.</span></div>`)}
-    ${card('Wake-on-LAN','power',`
+    ${card('Wake-on-LAN','power',`${ro(['modules:network','config:network'],`
       <div class="fg">${fld('MAC adresa',inp('wol-mac','','placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters"'))}${fld('Broadcast',inp('wol-bc','255.255.255.255'))}${fld('Název (pro uložení)',inp('wol-name','','placeholder="Herní PC"'))}</div>
-      <div class="btns"><button class="btn pri" onclick="sendWOL(val('wol-mac'),val('wol-bc'))">${icon('zap')}Probudit</button><button class="btn" onclick="saveWOL(this)">${icon('plus')}Uložit zařízení</button></div>
+      <div class="btns"><button class="btn pri" ${dis('modules:network')} onclick="sendWOL(val('wol-mac'),val('wol-bc'))">${icon('zap')}Probudit</button><button class="btn" ${dis('config:network')} onclick="saveWOL(this)">${icon('plus')}Uložit zařízení</button></div>`)}
       <div class="sep"></div><div id="wol-devs"></div>`)}
   </div></div>`;
   after(el,()=>{loadWOL();if(isRunning('network')){loadPiholeStats();loadNetState();}});
@@ -2132,7 +2222,7 @@ async function saveHotspot(btn){
 }
 async function loadWOL(){
   const r=await API.get('/api/wol/devices');const el=$('#wol-devs');if(!el)return;
-  el.innerHTML=listOr((r.devices||[]).map(d=>li('power',raw(d.name),esc(d.mac),`<button class="btn sm ok" onclick="sendWOL(${ja(d.mac)},${ja(d.broadcast)})">${icon('zap')}Probudit</button>${btnI('trash',`delWOL(${ja(d.mac)})`,'Smazat')}`)),'Žádná uložená zařízení');
+  el.innerHTML=listOr((r.devices||[]).map(d=>li('power',raw(d.name),esc(d.mac),`<button class="btn sm ok" ${dis('modules:network')} onclick="sendWOL(${ja(d.mac)},${ja(d.broadcast)})">${icon('zap')}Probudit</button>${btnI('trash',`delWOL(${ja(d.mac)})`,'Smazat','sm','config:network')}`)),'Žádná uložená zařízení');
 }
 async function sendWOL(mac,bc){if(!mac){toast('Zadej MAC','err');return;}const r=await API.post('/api/wol',{mac,broadcast:bc||'255.255.255.255'});r.ok?toast(r.message):toast(r.error,'err');}
 async function saveWOL(btn){const r=await API.post('/api/wol/devices',{action:'save',mac:val('wol-mac'),name:val('wol-name'),broadcast:val('wol-bc')});if(r.ok){done(btn);loadWOL();}else toast(r.error,'err');}
@@ -2142,24 +2232,24 @@ function dlText(name,t){const a=document.createElement('a');a.href=URL.createObj
 
 // ── Storage ───────────────────────────────────────────────────────────────────
 PAGES.storage=async el=>{
-  if(!hasPerm('config')){el.innerHTML=modHeader('storage')+lockedPage('config');return;}
+  if(!hasPerm('read:storage')){el.innerHTML=modHeader('storage')+lockedPage('read');return;}
   const cfg=await API.cfg('storage');const smb=cfg.smb||{};
   el.innerHTML=modHeader('storage')+`<div class="stack"><div class="grid">
-    ${card('Samba (sdílení v síti)','hdd',`
+    ${cardRo('console','Samba (sdílení v síti)','hdd',`
       ${tg('smb-en',smb.enabled,'Samba','Sdílené složky uvidíš ve Windows jako \\\\'+esc(S.host.ip||location.hostname))}
       <div class="fg" style="margin-top:6px">${fld('Pracovní skupina',inp('smb-wg',smb.workgroup||'RPICORE'))}${fld('Popis serveru',inp('smb-str',smb.server_string||'RPIcore NAS'))}</div>
       <div class="btns"><button class="btn pri" onclick="saveSamba(this)">Uložit a použít</button></div>`)}
-    ${card('Uživatelé Samby','users',`<div id="smb-users"><div class="skel" style="height:50px"></div></div><div class="sep"></div><div class="fg">${fld('Uživatel',inp('smb-u','','autocapitalize="none" autocomplete="off"'))}${fld('Heslo',inp('smb-pw','','type="password" autocomplete="new-password"'))}</div>
+    ${cardRo('console','Uživatelé Samby','users',`<div id="smb-users"><div class="skel" style="height:50px"></div></div><div class="sep"></div><div class="fg">${fld('Uživatel',inp('smb-u','','autocapitalize="none" autocomplete="off"'))}${fld('Heslo',inp('smb-pw','','type="password" autocomplete="new-password"'))}</div>
       <div class="btns"><button class="btn pri" onclick="addSmbUser(this)">Přidat / změnit heslo</button></div>`,btnI('refresh','smbUsersLoad()','Obnovit'))}
   </div>
-    ${card('Sdílené složky','file',`${listOr((smb.shares||[]).map(s=>li('hdd',raw(s.name),`${raw(s.path)} · ${s.public?'veřejné':'soukromé'} · ${s.writable?'zápis':'jen čtení'}`,btnI('trash',`removeShare(${ja(s.name)})`,'Odebrat'))),'Žádné sdílené složky')}
+    ${cardRo('console','Sdílené složky','file',`${listOr((smb.shares||[]).map(s=>li('hdd',raw(s.name),`${raw(s.path)} · ${s.public?'veřejné':'soukromé'} · ${s.writable?'zápis':'jen čtení'}`,btnI('trash',`removeShare(${ja(s.name)})`,'Odebrat'))),'Žádné sdílené složky')}
       <div class="sep"></div><div class="fg">${fld('Název',inp('sh-n','','placeholder="media"'))}${fld('Cesta',inp('sh-p','','placeholder="/mnt/rpicore/media"'))}</div>
       <div class="row" style="margin-top:12px"><label class="chk"><input type="checkbox" id="sh-pub">Veřejné (bez hesla)</label><label class="chk"><input type="checkbox" id="sh-wr" checked>Povolit zápis</label></div>
       <div class="btns"><button class="btn pri" onclick="addShare(this)">${icon('plus')}Přidat složku</button></div>`)}
     <div class="grid">
     ${card('USB disky','hdd',`<div id="drive-list"><div class="empty">Klikni na „Hledat“.</div></div>`,`<button class="btn sm" onclick="scanDrives(this)">${icon('search')}Hledat</button>`)}
-    ${card('Ruční připojení','link',`<div class="fg">${fld('Zařízení',inp('mnt-dev','','placeholder="/dev/sda1"'))}${fld('Cesta',inp('mnt-path','/mnt/rpicore/usb'))}${fld('Souborový systém',sel('mnt-fs',['auto','ext4','ntfs','vfat','exfat'],'auto'))}</div>
-      <div class="btns"><button class="btn pri" onclick="doMount(this)">Připojit</button><button class="btn" onclick="listMounts()">${icon('refresh')}Připojené</button></div><div id="mounts-list" style="margin-top:10px"></div>`)}
+    ${card('Ruční připojení','link',`${ro('console',`<div class="fg">${fld('Zařízení',inp('mnt-dev','','placeholder="/dev/sda1"'))}${fld('Cesta',inp('mnt-path','/mnt/rpicore/usb'))}${fld('Souborový systém',sel('mnt-fs',['auto','ext4','ntfs','vfat','exfat'],'auto'))}</div>`)}
+      <div class="btns"><button class="btn pri" ${dis('console')} onclick="doMount(this)">Připojit</button><button class="btn" onclick="listMounts()">${icon('refresh')}Připojené</button></div><div id="mounts-list" style="margin-top:10px"></div>`,may('console')?'':roBadge('console'))}
     </div></div>`;
   after(el,smbUsersLoad);
 };
@@ -2199,7 +2289,7 @@ async function scanDrives(btn){
   const r=await busy(btn,()=>API.call('storage','scan_usb_drives'));
   if(!r.ok){out.innerHTML=`<div class="note err">${esc(r.error)}</div>`;return;}
   out.innerHTML=listOr((r.result||[]).map(d=>li('hdd',`${raw(d.label||d.model||d.name)} <span class="badge plain">${esc(d.size)}</span>`,`${esc(d.device)} · ${esc(d.fstype)}${d.mounted?' · '+(d.mountpoint?raw(d.mountpoint):'připojeno'):''}`,
-    d.mounted?`<button class="btn sm danger" onclick="doUnmount(${ja(d.mountpoint||d.device)})">Odpojit</button>`:`<button class="btn sm ok" onclick="quickMount(${ja(d.device)},${ja(d.suggest_path)},${ja(d.fstype)})">Připojit</button>`)),'Žádné externí disky. Připoj USB disk a zkus znovu.');
+    d.mounted?`<button class="btn sm danger" ${dis('console')} onclick="doUnmount(${ja(d.mountpoint||d.device)})">Odpojit</button>`:`<button class="btn sm ok" ${dis('console')} onclick="quickMount(${ja(d.device)},${ja(d.suggest_path)},${ja(d.fstype)})">Připojit</button>`)),'Žádné externí disky. Připoj USB disk a zkus znovu.');
 }
 async function quickMount(dev,path,fs){const r=await run('storage','mount_drive',[dev,path,fs]);if(r){toast('Připojeno do '+trRaw(r));scanDrives();listMounts();}}
 async function doUnmount(p){if(await run('storage','unmount',[p],'Odpojeno')!==undefined){scanDrives();listMounts();}}
@@ -2207,7 +2297,7 @@ async function doMount(btn){if(await busy(btn,()=>run('storage','mount',[val('mn
 async function listMounts(){
   const r=await run('storage','list_mounts');const out=$('#mounts-list');if(!r||!out)return;
   const rel=r.filter(m=>/^\/(mnt|media)\//.test(m.path)||/^\/dev\//.test(m.device)&&!/^\/($|boot|etc|usr|var|snap|run\/)/.test(m.path));     // not the Pi's own ones
-  out.innerHTML=listOr(rel.map(m=>li('link',raw(m.path),`${raw(m.device)} · ${esc(m.fstype)}`,`<button class="btn sm danger" onclick="doUnmount(${ja(m.path)})">Odpojit</button>`)),'Nic externího není připojeno');
+  out.innerHTML=listOr(rel.map(m=>li('link',raw(m.path),`${raw(m.device)} · ${esc(m.fstype)}`,`<button class="btn sm danger" ${dis('console')} onclick="doUnmount(${ja(m.path)})">Odpojit</button>`)),'Nic externího není připojeno');
 }
 
 // ── SmartHome ─────────────────────────────────────────────────────────────────
@@ -2215,7 +2305,7 @@ const SENS={temperature:'Teplota',humidity:'Vlhkost',pressure:'Tlak'};
 /** sensor.obyvak_teplota → obyvak teplota; names of the own sensors are known */
 const sensName=k=>SENS[k]||SENS[k.replace(/^sensor\./,'')]||raw(k.replace(/^\w+\./,'').replace(/_/g,' '));
 PAGES.smarthome=async el=>{
-  if(!hasPerm('config')){el.innerHTML=modHeader('smarthome')+lockedPage('config');return;}
+  if(!hasPerm('read:smarthome')){el.innerHTML=modHeader('smarthome')+lockedPage('read');return;}
   const cfg=await API.cfg('smarthome');const ha=cfg.ha||{},sen=cfg.sensors||{},mq=cfg.mqtt||{};
   let latest={},rules=[];
   if(isRunning('smarthome')){
@@ -2226,22 +2316,22 @@ PAGES.smarthome=async el=>{
   el.innerHTML=modHeader('smarthome')+`<div class="stack">
     ${vals.length?`<div class="stats">${vals.map(([k,v])=>`<div class="stat"><div class="stat-h">${icon('temp')}${sensName(k)}</div><div class="stat-v">${esc(anyv(v.value))}<span class="small muted"> ${esc(v.unit)}</span></div></div>`).join('')}</div>`:''}
     <div class="grid">
-    ${card('Home Assistant','home',`
+    ${cardRo('config:smarthome','Home Assistant','home',`
       ${tg('ha-en',ha.enabled,'Propojení s Home Assistantem','')}
       <div class="fg" style="margin-top:6px">${fld('URL',inp('ha-url',ha.url||'http://homeassistant.local:8123','inputmode="url"'))}${fld('Long-lived token',inp('ha-tok',ha.token||'','type="password" autocomplete="off"'))}</div>
       <div class="f" style="margin-top:12px"><label>Sledované entity (jedna na řádek)</label><textarea id="ha-ent" placeholder="sensor.obyvak_teplota">${esc((ha.entities||[]).join('\n'))}</textarea></div>
       <div class="btns"><button class="btn pri" onclick="saveHA(this)">Uložit</button><button class="btn" onclick="testHA(this)">Otestovat spojení</button></div>`)}
-    ${card('Lokální senzory','temp',`
+    ${cardRo('config:smarthome','Lokální senzory','temp',`
       ${tg('dht-en',(sen.dht22||{}).enabled,'DHT22 (teplota + vlhkost)','GPIO '+esc((sen.dht22||{}).pin||4)+' · vyžaduje Adafruit_DHT',`keep(this,saveCfg('smarthome',{'sensors.dht22.enabled':this.checked}))`)}
       ${tg('bmp-en',(sen.bmp280||{}).enabled,'BMP280 (teplota)','I²C '+esc((sen.bmp280||{}).i2c_address||'0x76'),`keep(this,saveCfg('smarthome',{'sensors.bmp280.enabled':this.checked}))`)}
       <div class="note small" style="margin-top:8px">Po změně restartuj modul.</div>`)}
     </div>
     <div class="grid">
-    ${card('MQTT','send',`
+    ${cardRo('config:smarthome','MQTT','send',`
       ${tg('mq-en',mq.enabled,'Publikovat do MQTT','Hodnoty senzorů → '+esc(mq.prefix||'rpicore')+'/…')}
       <div class="fg" style="margin-top:6px">${fld('Server',inp('mq-h',mq.host||'localhost'))}${fld('Port',inp('mq-p',mq.port||1883,'type="number" min="1" max="65535" inputmode="numeric"'))}${fld('Uživatel',inp('mq-u',mq.username||'','autocomplete="off"'))}${fld('Heslo',inp('mq-pw',mq.password||'','type="password" autocomplete="off"'))}</div>
       <div class="btns"><button class="btn pri" onclick="saveMQTT(this)">Uložit</button></div>`)}
-    ${card('Pravidla','zap',`${listOr(rules.map(r=>li('zap',raw(r.name),raw(`${r.entity} ${r.operator} ${r.value} → ${r.action}`),btnI('trash',`shDelRule(${ja(r.id)},${ja(r.name)})`,'Smazat'))),isRunning('smarthome')?'Žádná pravidla':'Modul neběží')}
+    ${cardRo('config:smarthome','Pravidla','zap',`${listOr(rules.map(r=>li('zap',raw(r.name),raw(`${r.entity} ${r.operator} ${r.value} → ${r.action}`),btnI('trash',`shDelRule(${ja(r.id)},${ja(r.name)})`,'Smazat'))),isRunning('smarthome')?'Žádná pravidla':'Modul neběží')}
       <div class="sep"></div>
       <div class="fg">${fld('Název',inp('shr-n'))}${fld('Entita',inp('shr-e','','placeholder="sensor.temperature"'))}${fld('Podmínka',sel('shr-o',['>','<','>=','<=','==','!=','contains'],'>'))}${fld('Hodnota',inp('shr-v','','placeholder="25"'))}${fld('Akce',inp('shr-a','','placeholder="ha:light/turn_on/light.obyvak"'),'ha:domain/service/entity · event:název · shell:příkaz')}</div>
       <div class="muted tiny" style="margin-top:8px">Akce se spustí jednou, když podmínka začne platit. Znovu až potom, co platit přestane a zase začne.</div>
@@ -2259,7 +2349,7 @@ async function shDelRule(id,n){if(confirm('Smazat pravidlo '+trRaw(n)+'?')&&awai
 
 // ── Automation ────────────────────────────────────────────────────────────────
 PAGES.automation=async el=>{
-  if(!hasPerm('config')){el.innerHTML=modHeader('automation')+lockedPage('config');return;}
+  if(!hasPerm('read:automation')){el.innerHTML=modHeader('automation')+lockedPage('read');return;}
   const cfg=await API.cfg('automation');const gpio=cfg.gpio||{};
   let rules=cfg.rules||[],sws=cfg.pin_switches||[];
   if(isRunning('automation')){
@@ -2270,14 +2360,14 @@ PAGES.automation=async el=>{
   const run_=isRunning('automation');
   RULES=rules=rules.map(r=>({...r,triggers:r.triggers||[r.trigger],actions:r.actions||[r.action]}));
   el.innerHTML=modHeader('automation')+`<div class="stack"><div class="grid">
-    ${card('GPIO piny','cpu',`<div class="fg">${fld('Výstupy (BCM, čárkou)',inp('gpio-out',(gpio.outputs||[]).join(', '),'placeholder="18, 23"'))}${fld('Vstupy (BCM)',inp('gpio-in',(gpio.inputs||[]).join(', '),'placeholder="22"'))}</div>
+    ${cardRo('console','GPIO piny','cpu',`<div class="fg">${fld('Výstupy (BCM, čárkou)',inp('gpio-out',(gpio.outputs||[]).join(', '),'placeholder="18, 23"'))}${fld('Vstupy (BCM)',inp('gpio-in',(gpio.inputs||[]).join(', '),'placeholder="22"'))}</div>
       <div class="note small" style="margin-top:10px">Nepoužívej GPIO, který má krmítko (výchozí 17).</div>
       <div class="btns"><button class="btn pri" onclick="saveGPIO(this)">Uložit</button></div>`)}
-    ${card('Test GPIO','zap',`<div class="row">${'<input id="gpio-pin" type="number" min="0" max="27" placeholder="pin" inputmode="numeric" style="max-width:110px">'}
+    ${cardRo('modules:automation','Test GPIO','zap',`<div class="row">${'<input id="gpio-pin" type="number" min="0" max="27" placeholder="pin" inputmode="numeric" style="max-width:110px">'}
       <button class="btn ok" onclick="gpioW(true)">HIGH</button><button class="btn danger" onclick="gpioW(false)">LOW</button><button class="btn" onclick="gpioR()">Číst</button><b id="gpio-rv" class="mono"></b></div>
       ${run_?'':'<div class="note small" style="margin-top:10px">Test vyžaduje běžící modul.</div>'}`)}
   </div>
-  ${card('Pravidla (KDYŽ → PAK)','zap',`${listOr(rules.map((r,n)=>li('zap',raw(r.name)+` <span class="badge ${r.enabled?'ok':''}" data-onoff>${r.enabled?'zap.':'vyp.'}</span>`,`<span translate="no">${ruleText(r)}</span>${r.fire_count?` · ${r.fire_count}×`:''}`,
+  ${cardRo('config:automation','Pravidla (KDYŽ → PAK)','zap',`${listOr(rules.map((r,n)=>li('zap',raw(r.name)+` <span class="badge ${r.enabled?'ok':''}" data-onoff>${r.enabled?'zap.':'vyp.'}</span>`,`<span translate="no">${ruleText(r)}</span>${r.fire_count?` · ${r.fire_count}×`:''}`,
       `<label class="switch" title="Zapnout/vypnout"><input type="checkbox" ${r.enabled?'checked':''} onchange="keep(this,run('automation','toggle_rule',[${ja(r.id)},this.checked]))" ${run_?'':'disabled'}><span></span></label>${run_?btnI('edit',`ruleForm(RULES[${n}])`,'Upravit'):''}${btnI('trash',`removeRule(${ja(r.id)},${ja(r.name)})`,'Smazat')}`)),'Žádná pravidla')}
     <div class="sep"></div>
     <div class="row"><span class="small muted">Předvolby:</span>
@@ -2286,8 +2376,9 @@ PAGES.automation=async el=>{
       <button class="btn sm" onclick="rulePreset('Krmení v 7:00',['time:7:00'],['module:fishfeeder:feed_now'])">${icon('fish')}Krmení v čas</button>
       <button class="btn sm" onclick="rulePreset('Kamera Pryč v 7:00',['time:7:00','day:mon-fri'],['camera:away'])">${icon('camera')}Kamera Pryč v čas</button>
       <button class="btn sm" onclick="rulePreset('Kamera Doma v 7:15',['time:7:15'],['camera:home'])">${icon('home')}Kamera Doma v čas</button></div>
+    ${hasPerm('console')?'':'<div class="note small" style="margin-top:10px">Pravidlo smí spouštět jen to, na co máš oprávnění.</div>'}
     <div id="rule-form" style="margin-top:14px">${ruleHtml()}</div>`)}
-  ${card('Fyzická tlačítka','grid',`${listOr(sws.map(s=>li('grid',raw(s.name)+` <span class="badge plain">GPIO ${esc(s.pin)}</span>`,[['1×',s.on_single],['2×',s.on_double],['3×',s.on_triple],['držet',s.on_hold]].map(([k,a])=>`${k}: ${a?`<span translate="no">${cmdText('actions',a)}</span>`:'—'}`).join(' · '),
+  ${cardRo('console','Fyzická tlačítka','grid',`${listOr(sws.map(s=>li('grid',raw(s.name)+` <span class="badge plain">GPIO ${esc(s.pin)}</span>`,[['1×',s.on_single],['2×',s.on_double],['3×',s.on_triple],['držet',s.on_hold]].map(([k,a])=>`${k}: ${a?`<span translate="no">${cmdText('actions',a)}</span>`:'—'}`).join(' · '),
       `<label class="switch"><input type="checkbox" ${s.enabled?'checked':''} onchange="keep(this,run('automation','toggle_switch',[${ja(s.id)},this.checked]))" ${run_?'':'disabled'}><span></span></label>${btnI('trash',`removeSwitch(${ja(s.id)},${ja(s.name)})`,'Smazat')}`)),'Žádná tlačítka')}
     <div class="sep"></div>
     <div class="fg">${fld('Název',inp('sw-name','','placeholder="Tlačítko u dveří"'))}${fld('GPIO (BCM)',inp('sw-pin','','type="number" min="0" max="27" inputmode="numeric"'))}
@@ -2411,45 +2502,46 @@ async function removeSwitch(id,n){if(confirm('Smazat tlačítko '+trRaw(n)+'?')&
 
 // ── Tunnel ────────────────────────────────────────────────────────────────────
 PAGES.tunnel=async el=>{
-  if(!hasPerm('config')){el.innerHTML=modHeader('tunnel')+lockedPage('config');return;}
+  if(!hasPerm('read:tunnel')){el.innerHTML=modHeader('tunnel')+lockedPage('read');return;}
   const cfg=await API.cfg('tunnel');const cf=cfg.cloudflare||{};
   let info={};if(isRunning('tunnel')||modStatus('tunnel')==='error'){const r=await API.call('tunnel','get_status_info');if(r.ok)info=r.result;}
   el.innerHTML=modHeader('tunnel')+`<div class="stack">
     ${info.public_url&&info.public_url.startsWith('http')?`<div class="card"><div class="row">${icon('globe')}<div class="li-main"><div class="li-t">Veřejná adresa</div><a href="${esc(info.public_url)}" target="_blank" rel="noopener" class="small">${esc(info.public_url)}</a></div><button class="btn sm" onclick="copyText(${ja(info.public_url)})">Kopírovat</button></div></div>`:''}
     <div class="grid">
-    ${card('Rychlý tunel (bez účtu)','zap',`<div class="note small">Vytvoří dočasnou adresu *.trycloudflare.com pro tento panel. Po restartu se změní.</div>
+    ${cardRo('console','Rychlý tunel (bez účtu)','zap',`<div class="note small">Vytvoří dočasnou adresu *.trycloudflare.com pro tento panel. Po restartu se změní.</div>
       <div class="btns"><button class="btn pri" onclick="quickTunnel(this)">${icon('zap')}Vytvořit adresu</button></div>`)}
-    ${card('Cloudflare Tunnel','link',`<div class="fg">${fld('Název tunelu',inp('cf-n',cf.tunnel_name||''))}${fld('ID tunelu',inp('cf-id',cf.tunnel_id||'','placeholder="xxxxxxxx-xxxx-…"'))}${fld('Doména',inp('cf-dom',cf.domain||'','placeholder="doma.mojedomena.cz"'))}${fld('Soubor s přihlašovacími údaji',inp('cf-creds',cf.credentials_file||''))}</div>
-      <div class="btns"><button class="btn pri" onclick="saveTunnel(this)">${['running','error'].includes(modStatus('tunnel'))?'Uložit a restartovat':'Uložit'}</button></div>`)}
+    ${cardRo('console','Cloudflare Tunnel','link',`<div class="fg">${fld('Název tunelu',inp('cf-n',cf.tunnel_name||''))}${fld('ID tunelu',inp('cf-id',cf.tunnel_id||'','placeholder="xxxxxxxx-xxxx-…"'))}${fld('Doména',inp('cf-dom',cf.domain||'','placeholder="doma.mojedomena.cz"'))}${fld('Soubor s přihlašovacími údaji',inp('cf-creds',cf.credentials_file||''))}</div>
+      <div class="btns"><button class="btn pri" onclick="saveTunnel(this)">${tunActive()?'Uložit a restartovat':'Uložit'}</button></div>`)}
     </div>
-    ${card('Cesty tunelu','link',`${listOr((cf.routes||[]).map(r=>li('link',raw(r.service)+` <span class="badge plain" translate="no">${esc(r.path)}</span>`,'→ localhost:'+esc(r.port),btnI('trash',`removeTunnelRoute(${ja(r.service)})`,'Odebrat'))),'Žádné cesty')}
+    ${cardRo('console','Cesty tunelu','link',`${listOr((cf.routes||[]).map(r=>li('link',raw(r.service)+` <span class="badge plain" translate="no">${esc(r.path)}</span>`,'→ localhost:'+esc(r.port),btnI('trash',`removeTunnelRoute(${ja(r.service)})`,'Odebrat'))),'Žádné cesty')}
       <div class="sep"></div><div class="fg">${fld('Služba',inp('tr-svc','','placeholder="webui"'))}${fld('Cesta',inp('tr-path','','placeholder="/"'))}${fld('Port',inp('tr-port','','type="number" min="1" max="65535" placeholder="8888" inputmode="numeric"'))}</div>
       <div class="btns"><button class="btn pri" onclick="addTunnelRoute(this)">${icon('plus')}Přidat</button></div>`)}
   </div>`;
 };
-async function saveTunnel(btn){if(await saveCfg('tunnel',{'cloudflare.tunnel_name':val('cf-n'),'cloudflare.tunnel_id':val('cf-id'),'cloudflare.domain':val('cf-dom'),'cloudflare.credentials_file':val('cf-creds')},btn)&&['running','error'].includes(modStatus('tunnel')))modAct('restart','tunnel');}
+const tunActive=()=>hasPerm('modules:tunnel')&&['running','error'].includes(modStatus('tunnel'));
+async function saveTunnel(btn){if(await saveCfg('tunnel',{'cloudflare.tunnel_name':val('cf-n'),'cloudflare.tunnel_id':val('cf-id'),'cloudflare.domain':val('cf-dom'),'cloudflare.credentials_file':val('cf-creds')},btn)&&tunActive())modAct('restart','tunnel');}
 async function addTunnelRoute(btn){if(await busy(btn,()=>run('tunnel','add_route',[val('tr-svc').trim(),val('tr-path').trim()||'/',val('tr-port')],'Cesta přidána'))!==undefined)render();}
 async function removeTunnelRoute(s){if(confirm('Odebrat cestu '+trRaw(s)+'?')&&await run('tunnel','remove_route',[s])!==undefined)render();}
 async function quickTunnel(btn){
   toast('Spouštím tunel (až 40 s)…');
   // the port of the server, the one in the address bar can belong to Tailscale or another proxy
-  const r=await busy(btn,async()=>run('tunnel','quick_tunnel',[(await API.cfg('webui')).port||8888]));
+  const r=await busy(btn,async()=>run('tunnel','quick_tunnel',[(hasPerm('admin')?await API.cfg('webui'):{}).port||8888]));
   await refreshStatus();if(r&&page==='tunnel')render();       // shows the address and the Stop button
 }
 
 // ── Dev ───────────────────────────────────────────────────────────────────────
 PAGES.dev=async el=>{
-  if(!hasPerm('config')){el.innerHTML=modHeader('dev')+lockedPage('config');return;}
+  if(!hasPerm('read:dev')){el.innerHTML=modHeader('dev')+lockedPage('read');return;}
   const cfg=await API.cfg('dev');const http=cfg.http||{};
   let scripts=[],procs=[];
-  if(isRunning('dev')){const [a,b]=await Promise.all([API.call('dev','list_scripts'),API.call('dev','list_processes')]);if(a.ok)scripts=a.result||[];if(b.ok)procs=b.result||[];}
+  if(isRunning('dev')&&hasPerm('console')){const [a,b]=await Promise.all([API.call('dev','list_scripts'),API.call('dev','list_processes')]);if(a.ok)scripts=a.result||[];if(b.ok)procs=b.result||[];}
   el.innerHTML=modHeader('dev')+`<div class="stack"><div class="grid">
-    ${card('HTTP souborový server','globe',`${tg('http-en',http.enabled,'Zapnuto','Port '+esc(http.port||8000))}
+    ${cardRo('console','HTTP souborový server','globe',`${tg('http-en',http.enabled,'Zapnuto','Port '+esc(http.port||8000))}
       <div class="fg" style="margin-top:6px">${fld('Kořenová složka',inp('http-root',http.root_dir||'~/www'))}${fld('Port',inp('http-port',http.port||8000,'type="number" min="1" max="65535" inputmode="numeric"'))}</div>
       <div class="btns"><button class="btn pri" onclick="saveHTTP(this)">Uložit</button>${http.enabled&&isRunning('dev')?`<a class="btn" href="http://${esc(location.hostname)}:${esc(http.port||8000)}" target="_blank" rel="noopener">${icon('ext')}Otevřít</a>`:''}</div>`)}
-    ${card('Skripty (~/scripts)','code',listOr(scripts.map(s=>li('file',`<span class="mono" translate="no">${esc(s)}</span>`,'',`<button class="btn sm ok" onclick="runScript(${ja(s)},this)">${icon('play')}Spustit</button>`)),isRunning('dev')?'Žádné .py skripty v ~/scripts':'Modul neběží'))}
+    ${!hasPerm('console')?'':card('Skripty (~/scripts)','code',listOr(scripts.map(s=>li('file',`<span class="mono" translate="no">${esc(s)}</span>`,'',`<button class="btn sm ok" onclick="runScript(${ja(s)},this)">${icon('play')}Spustit</button>`)),isRunning('dev')?'Žádné .py skripty v ~/scripts':'Modul neběží'))}
   </div>
-  ${card('Procesy','activity',`${listOr(procs.map(p=>li('terminal',raw(p.name)+` <span class="badge ${p.running?'ok':''}">${p.running?'běží':'stojí'}</span>`,`<span class="mono" translate="no">${esc(p.cmd)}</span>`,
+  ${!hasPerm('console')?'':card('Procesy','activity',`${listOr(procs.map(p=>li('terminal',raw(p.name)+` <span class="badge ${p.running?'ok':''}">${p.running?'běží':'stojí'}</span>`,`<span class="mono" translate="no">${esc(p.cmd)}</span>`,
       `<button class="btn sm" onclick="procOut(${ja(p.name)})">Výstup</button>${p.running?`<button class="btn sm danger" onclick="stopProc(${ja(p.name)})">Stop</button>`:''}`)),'Žádné procesy')}
     <div class="sep"></div><div class="fg">${fld('Název',inp('proc-n'))}${fld('Příkaz',inp('proc-cmd','','class="mono"'))}</div>
     <div class="btns"><button class="btn pri" onclick="startProc(this)" ${isRunning('dev')?'':'disabled'}>${icon('play')}Spustit proces</button></div>`)}
@@ -2463,21 +2555,21 @@ async function procOut(n){const r=await run('dev','get_process_output',[n,200]);
 
 // ── Utility ───────────────────────────────────────────────────────────────────
 PAGES.utility=async el=>{
-  const cfg=hasPerm('config')?await API.cfg('utility'):{};const thr=cfg.throttle||{},cl=cfg.climate||{};
-  let jobs=[];if(isRunning('utility')&&hasPerm('modules')){const r=await API.call('utility','list_jobs');if(r.ok)jobs=r.result||[];}
+  const cfg=hasPerm('read:utility')?await API.cfg('utility'):{};const thr=cfg.throttle||{},cl=cfg.climate||{};
+  let jobs=[];if(isRunning('utility')&&hasPerm('read:utility')){const r=await API.call('utility','list_jobs');if(r.ok)jobs=r.result||[];}
   el.innerHTML=modHeader('utility')+`<div class="stack">
     <div class="stats" id="ut-stats">${utilStats()}</div>
-    ${hasPerm('config')?`<div class="grid">${card('Chytrý throttle','activity',`
+    ${hasPerm('read:utility')?`<div class="grid">${cardRo('config:utility','Chytrý throttle','activity',`
       ${tg('thr-en',thr.enabled,'Hlídat zátěž','Varuje při přehřátí / vysoké zátěži.')}
       ${tg('thr-auto',thr.auto_stop,'Automaticky zastavovat moduly','Krmítko a Web UI se nikdy nezastaví.')}
       <div class="fg" style="margin-top:8px">${fld('CPU %',inp('thr-cpu',thr.cpu_threshold||90,'type="number" min="1" max="100" inputmode="numeric"'))}${fld('RAM %',inp('thr-ram',thr.ram_threshold||92,'type="number" min="1" max="100" inputmode="numeric"'))}${fld('Teplota °C',inp('thr-temp',thr.temp_threshold||80,'type="number" inputmode="numeric"'))}${fld('Interval měření (s)',inp('mon-int',cfg.monitor_interval||10,'type="number" inputmode="numeric"'))}</div>
       <div class="btns"><button class="btn pri" onclick="saveThrottle(this)">Uložit</button></div>`)}
-    ${card('Čidlo klimatu','temp',`<div id="cl-now" class="small muted" style="margin-bottom:8px">${climateNow()}</div>
+    ${cardRo('config:utility','Čidlo klimatu','temp',`<div id="cl-now" class="small muted" style="margin-bottom:8px">${climateNow()}</div>
       ${tg('cl-en',cl.enabled!==false,'Měřit teplotu, vlhkost a tlak','Čidlo BME280 / BMP280 na I2C – panel Klima na přehledu.')}
       <div class="fg" style="margin-top:8px">${fld('Nadmořská výška (m)',inp('cl-alt',cl.altitude_m??0,'type="number" inputmode="numeric" min="0" max="5000"'),'Pro přepočet tlaku na hladinu moře (jako v předpovědi počasí). 0 = nepřepočítávat.')}${fld('Interval měření (s)',inp('cl-int',cl.interval??30,'type="number" inputmode="numeric" min="5"'))}
         ${fld('I2C sběrnice',inp('cl-bus',cl.bus??3,'type="number" inputmode="numeric" min="0"'),'Číslo z /dev/i2c-N.')}${fld('Adresa',sel('cl-addr',['0x76','0x77'],cl.address||'0x76'))}</div>
       <div class="btns"><button class="btn pri" onclick="saveClimate(this)">Uložit</button></div>`)}
-    ${card('Plánované úlohy','clock',`${listOr(jobs.map(j=>li('clock',raw(j.name)+` <span class="badge plain mono">${esc(j.cron)}</span>`,`<span class="mono" translate="no">${esc(j.command)}</span>${j.run_count?` · ${j.run_count}×`:''}`,
+    ${cardRo('console','Plánované úlohy','clock',`${listOr(jobs.map(j=>li('clock',raw(j.name)+` <span class="badge plain mono">${esc(j.cron)}</span>`,`<span class="mono" translate="no">${esc(j.command)}</span>${j.run_count?` · ${j.run_count}×`:''}`,
         `<label class="switch"><input type="checkbox" ${j.enabled?'checked':''} onchange="keep(this,run('utility','toggle_job',[${ja(j.id)},this.checked]))"><span></span></label>${btnI('trash',`removeCron(${ja(j.id)},${ja(j.name)})`,'Smazat')}`)),isRunning('utility')?'Žádné úlohy':'Modul neběží')}
       <div class="sep"></div><div class="note small">Plán: <code>07:30</code> denně · <code>*/300</code> každých N sekund · <code>boot</code> po startu</div>
       <div class="fg" style="margin-top:10px">${fld('Název',inp('cron-n'))}${fld('Plán',inp('cron-s','','placeholder="07:30"'))}${fld('Příkaz',inp('cron-c','','placeholder="bash ~/zaloha.sh" class="mono"'))}</div>
@@ -2512,16 +2604,16 @@ async function removeCron(id,n){if(confirm('Smazat úlohu '+trRaw(n)+'?')&&await
 
 // ── Google Cast ───────────────────────────────────────────────────────────────
 PAGES.googlecast=async el=>{
-  if(!hasPerm('cast')){el.innerHTML=modHeader('googlecast')+lockedPage('cast');return;}
-  let devices=[];if(isRunning('googlecast')){const r=await API.call('googlecast','list_devices');if(r.ok)devices=r.result||[];}
+  if(!sees('googlecast')){el.innerHTML=modHeader('googlecast')+lockedPage('cast');return;}
+  let devices=[];if(isRunning('googlecast')&&hasPerm('cast','read:googlecast')){const r=await API.call('googlecast','list_devices');if(r.ok)devices=r.result||[];}
   const err=modStatus('googlecast')==='error';
   el.innerHTML=modHeader('googlecast')+`<div class="stack">
     ${err&&hasPerm('console')?`<div class="card"><div class="note warn">Modul hlásí chybu — nejčastěji chybí knihovna <b>pychromecast</b>.</div><div class="btns"><button class="btn pri" onclick="installCast(this)">${icon('download')}Nainstalovat pychromecast</button></div><div id="cast-inst" style="margin-top:10px"></div></div>`:''}
     <div class="grid">
     ${card('Zařízení v síti','cast',`<div id="cast-devices">${listOr(devices.map(d=>li('cast',raw(d.name),`${raw(d.model||d.type)} · ${esc(d.host)} · ${!d.app||d.app==='—'?'nečinné':raw(d.app)}${d.volume!=null?' · '+d.volume+'\u00a0%'+(d.muted?' · ztlumeno':''):''}`,
-        `<button class="btn sm" onclick="castVolume(${ja(d.name)},${d.volume??50})" aria-label="Hlasitost">${icon('volume')}</button><button class="btn sm ok" onclick="castMedia(${ja(d.name)})">${icon('play')}Pustit</button>${btnI('stop',`castCmd('quit_app',[${ja(d.name)}],'Zastaveno')`,'Zastavit')}`)),isRunning('googlecast')?'Nic nenalezeno — klikni Hledat':'Modul neběží')}</div>`,
-        isRunning('googlecast')?`<button class="btn sm" onclick="castDiscover(this)">${icon('search')}Hledat</button>`:'')}
-    ${card('Kamera — Doma / Pryč','camera',`<div class="row"><span class="small muted">Režim:</span><span id="cast-cam-badge" class="badge">—</span></div>
+        `<button class="btn sm" ${dis('cast')} onclick="castVolume(${ja(d.name)},${d.volume??50})" aria-label="Hlasitost">${icon('volume')}</button><button class="btn sm ok" ${dis('cast')} onclick="castMedia(${ja(d.name)})">${icon('play')}Pustit</button>${btnI('stop',`castCmd('quit_app',[${ja(d.name)}],'Zastaveno')`,'Zastavit','sm','cast')}`)),isRunning('googlecast')?'Nic nenalezeno — klikni Hledat':'Modul neběží')}</div>`,
+        isRunning('googlecast')?`<button class="btn sm" ${dis('cast')} onclick="castDiscover(this)">${icon('search')}Hledat</button>`:'')}
+    ${!hasPerm('view_stream','read:camera','motion')?'':cardRo('motion','Kamera — Doma / Pryč','camera',`<div class="row"><span class="small muted">Režim:</span><span id="cast-cam-badge" class="badge">—</span></div>
       <div class="btns"><button class="btn ok" onclick="setCamMode('away')">${icon('eye')}Pryč (aktivní)</button><button class="btn" onclick="setCamMode('home')">${icon('home')}Doma</button><button class="btn" onclick="setCamMode('toggle')">Přepnout</button></div>`)}
     </div>
     <div class="note small">Podporováno: Chromecast, Google TV, Android TV, Google Home / Nest. RPi a zařízení musí být ve stejné síti. Kamera (MJPEG) se na Chromecast přehrát nedá — výchozí přehrávač ji nepodporuje.</div>
@@ -2542,7 +2634,7 @@ function castVolume(dev,cur){
 }
 async function castMedia(dev){
   // own stations as a shortcut
-  const st=isRunning('media')&&hasPerm('modules')?await API.call('media','list_radio'):{},radios=(st.ok&&st.result||[]).filter(x=>!isDash(x.url)).slice(0,12);
+  const st=isRunning('media')&&hasPerm('read:media')?await API.call('media','list_radio'):{},radios=(st.ok&&st.result||[]).filter(x=>!isDash(x.url)).slice(0,12);
   sheet('Pustit na '+trRaw(dev),`<div class="stack">${fld('URL',inp('cast-url','','placeholder="https://… (mp4, mp3, rádio)" inputmode="url"'))}${fld('Typ',sel('cast-ct',[['video/mp4','Video (MP4)'],['audio/mpeg','Audio / rádio (MP3)'],['audio/aac','Audio (AAC)']],'audio/mpeg'))}${fld('Název',inp('cast-title','RPIcore'))}
     ${radios.length?`<div class="row" translate="no">${radios.map(x=>`<button class="btn sm" onclick="$('#cast-url').value=${ja(x.url)};$('#cast-title').value=${ja(x.name)};$('#cast-ct').value='audio/mpeg'">${esc(x.name)}</button>`).join('')}</div>`:''}
     <button class="btn pri" onclick="doCast(${ja(dev)},this)">${icon('cast')}Pustit</button></div>`);
@@ -2552,7 +2644,7 @@ async function doCast(dev,btn){const u=val('cast-url').trim();if(!u){toast('Zade
 // ── Logs ──────────────────────────────────────────────────────────────────────
 let _logLines=[],_logES=null,_logFollow=true;
 PAGES.logs=async el=>{
-  if(!hasPerm('console')){el.innerHTML=lockedPage('console');return;}
+  if(!hasPerm('logs')){el.innerHTML=lockedPage('logs');return;}
   el.innerHTML=`<section class="card"><div class="ch"><h3>${icon('file')}Log RPIcore</h3><div class="ch-act">
     <input id="log-f" placeholder="Filtr…" style="width:150px;height:32px" oninput="drawLogs()" aria-label="Filtr">
     ${sel('log-lv',[['','Vše'],['warning','Varování+'],['error','Chyby']],'')}
@@ -2606,7 +2698,7 @@ function quickCmd(c){if($('#term-busy'))return;$('#term-i').value=c;runTerm();}
 
 // ── System ────────────────────────────────────────────────────────────────────
 PAGES.system=async el=>{
-  const wc=hasPerm('config')?await API.cfg('webui').catch(()=>({})):{},gate=!!(wc.gateway&&'gateway_password_hash' in wc),own=!!wc.gateway_password_hash;
+  const wc=hasPerm('admin')?await API.cfg('webui').catch(()=>({})):{},gate=!!(wc.gateway&&'gateway_password_hash' in wc),own=!!wc.gateway_password_hash;
   const t=document.documentElement.dataset.theme||'';
   const h=S.host||{};
   el.innerHTML=`<div class="stack"><div class="grid">
@@ -2615,25 +2707,25 @@ PAGES.system=async el=>{
     ${card('Informace','server',`<dl class="kv"><dt>Hostname</dt><dd>${esc(h.hostname||'—')}</dd><dt>IP</dt><dd class="mono">${esc(h.ip||'—')}</dd><dt>Běží</dt><dd id="si-up">${sysInfoLive().up}</dd><dt>Čas RPi</dt><dd id="si-time">${sysInfoLive().time}</dd><dt>Teplota</dt><dd id="si-temp">${sysInfoLive().temp}</dd><dt>RAM</dt><dd id="si-ram">${sysInfoLive().ram}</dd><dt>Tvoje IP</dt><dd class="mono">${esc(S.client_ip||'')}</dd></dl>
       ${hasPerm('console')?`<div class="btns"><button class="btn sm" onclick="sysInfo()">${icon('search')}Podrobnosti</button></div>`:''}`)}
   </div>
-  ${hasPerm('console')?card('Ovládání','power',`<div class="big-acts">
+  ${hasPerm('system')?card('Ovládání','power',`<div class="big-acts">
     <button class="big-act" onclick="serverRestart()">${icon('refresh')}<b>Restart RPIcore</b><span>Restartuje službu</span></button>
     <button class="big-act danger" onclick="serverShutdown()">${icon('stop')}<b>Zastavit RPIcore</b><span>systemd ho do 10 s znovu spustí</span></button>
     <button class="big-act" onclick="piPower('reboot')">${icon('refresh')}<b>Restart RPi</b><span>systemctl reboot</span></button>
     <button class="big-act danger" onclick="piPower('poweroff')">${icon('power')}<b>Vypnout RPi</b><span>systemctl poweroff</span></button></div>`):''}
   <div class="grid">
-    ${hasPerm('config')?card('Zabezpečení','lock',`${gate?`<div class="fg">${fld('Které heslo',sel('pw-which',[['rpicore','RPIcore'],['gateway','Vstup z internetu']],'rpicore').replace('<select ','<select onchange="pwWhich()" '))}</div>
+    ${hasPerm('admin')?card('Zabezpečení','lock',`${gate?`<div class="fg">${fld('Které heslo',sel('pw-which',[['rpicore','RPIcore'],['gateway','Vstup z internetu']],'rpicore').replace('<select ','<select onchange="pwWhich()" '))}</div>
       <div id="pw-gate" class="note small" style="display:none;margin:8px 0"><span>Otevírá rozcestník, Pi-hole a WLED z internetu.</span> <span>${own?'Teď má vlastní heslo.':'Teď je stejné jako heslo RPIcore.'}</span></div>`:''}<div class="fg">${fld(gate?'Současné heslo RPIcore':'Současné heslo',inp('pw-old','','type="password" autocomplete="current-password"'))}${fld('Nové heslo',inp('pw-new','','type="password" autocomplete="new-password"'))}${fld('Nové heslo znovu',inp('pw-new2','','type="password" autocomplete="new-password"'))}</div>
       <div class="btns"><button class="btn pri" onclick="changePw(this)">Změnit heslo</button>${gate&&own?`<button class="btn" id="pw-same" style="display:none" onclick="changePw(this,true)">Stejné jako RPIcore</button>`:''}<button class="btn" onclick="portalUpdate(this)">${icon('globe')}Přegenerovat portál</button></div>`):''}
-    ${hasPerm('console')?card('Ventilátor (rpifan)','wind',`<div class="note small">Volá jen <code>rpifan on/off</code>. Nad 50 °C se rpifan sám vrátí do automatiky.</div>
+    ${hasPerm('system')?card('Ventilátor (rpifan)','wind',`<div class="note small">Volá jen <code>rpifan on/off</code>. Nad 50 °C se rpifan sám vrátí do automatiky.</div>
       <div class="tg"><div class="tg-t"><b>Ventilátor</b><span id="fan-status" class="mono">…</span></div><label class="switch"><input type="checkbox" id="fan-sw" onchange="setFan(this)"><span></span></label></div>`):''}
-    ${hasPerm('console')?card('Tailscale (mytail)','shield',`<div class="note small">Volá <code>mytail</code> na RPi. Stav: <span id="mt-status" class="mono">…</span></div>
+    ${hasPerm('system')?card('Tailscale (mytail)','shield',`<div class="note small">Volá <code>mytail</code> na RPi. Stav: <span id="mt-status" class="mono">…</span></div>
       ${MYTAIL.map(([k,l,d])=>`<div class="tg"><div class="tg-t"><b>${l}</b><span>${d}</span></div><label class="switch"><input type="checkbox" id="mt-${k}" onchange="setMytail(${ja(k)},this)" disabled><span></span></label></div>`).join('')}
       <div class="btns"><button class="btn sm" onclick="mytailOut()">${icon('search')}Podrobný stav</button></div>`):''}
-    ${hasPerm('console')?card('USB / DAC','volume',`<div class="note small">Když DAC po připojení nehraje nebo zmizí, zkus ho opravit tady. Hudba ani hlasitost se tím nezmění.</div>
+    ${hasPerm('system')?card('USB / DAC','volume',`<div class="note small">Když DAC po připojení nehraje nebo zmizí, zkus ho opravit tady. Hudba ani hlasitost se tím nezmění.</div>
       <div class="tg"><div class="tg-t"><b>Stav</b><span id="usb-status">…</span></div></div>
       <div class="btns"><button class="btn pri" id="usb-fix" onclick="usbFix(this)" disabled>${icon('refresh')}Opravit</button><button class="btn" onclick="usbCheck()">${icon('search')}Zkontrolovat</button></div>`):''}
   </div></div>`;
-  after(el,()=>{if(hasPerm('console')){loadFan();loadMytail();usbCheck();}});
+  after(el,()=>{if(hasPerm('system')){loadFan();loadMytail();usbCheck();}});
 };
 function sysInfoLive(){
   const h=S.host||{},s=S.stats||{};
@@ -2653,31 +2745,28 @@ async function sysInfo(){
   const r=await API.shell('uptime; echo; df -h / /mnt/* 2>/dev/null; echo; free -h; echo; vcgencmd get_throttled 2>/dev/null; cat /proc/device-tree/model 2>/dev/null; echo; uname -a');
   sheet('Systém',`<pre class="out">${esc(r.stdout||r.error)}</pre>`);
 }
-async function loadFan(){const r=await API.shell('rpifan status 2>&1');const s=$('#fan-status'),sw=$('#fan-sw');if(!s)return;
-  const ok=r.ok&&r.exit_code===0;s.textContent=ok?r.stdout.trim().slice(0,80):'rpifan nenalezen';
-  sw.checked=ok&&/\b(on|manual)\b/i.test(r.stdout);sw.disabled=!ok;}
-async function setFan(sw){const r=await API.shell('rpifan '+(sw.checked?'on':'off')+' 2>&1');if(!(r.ok&&r.exit_code===0)){sw.checked=!sw.checked;toast('Chyba: '+(r.stdout||r.error||''),'err');}else{toast('Ventilátor '+(sw.checked?'zapnut':'vypnut'));loadFan();}}
+const sysCall=(action,more)=>API.post('/api/system',{action,...more});
+async function loadFan(r){r=r||await sysCall('fan');const s=$('#fan-status'),sw=$('#fan-sw');if(!s)return;
+  s.textContent=r.ok?r.text.trim().slice(0,80):'rpifan nenalezen';sw.checked=!!r.on;sw.disabled=!r.ok;}
+async function setFan(sw){const on=sw.checked,r=await sysCall(on?'fan_on':'fan_off');if(!r.ok){sw.checked=!on;toast('Chyba: '+(r.error||''),'err');}else{toast('Ventilátor '+(on?'zapnut':'vypnut'));loadFan(r);}}
 const MYTAIL=[['funnel','Funnel','RPIcore veřejně na internetu (https, port 8443), jen s heslem'],['lan','LAN access','domácí síť (LAN) přes tailnet'],['exit','Exit node','RPi jako výstupní uzel pro internet']];
-function parseMytail(t){const sec=k=>{const i=t.indexOf(k+':');if(i<0)return null;const rest=t.slice(i+k.length+1),j=rest.search(/\n(Funnel|LAN access|Exit node):/);return j<0?rest:rest.slice(0,j);};
-  const f=sec('Funnel'),l=sec('LAN access'),e=sec('Exit node');return f===null||l===null||e===null?null:{funnel:/Funnel on/i.test(f),lan:/ZAPNUT/.test(l),exit:/ZAPNUT/.test(e)};}
-async function loadMytail(){const r=await API.shell('mytail status 2>&1'),st=$('#mt-status');if(!st)return;
-  const p=r.ok&&r.exit_code===0?parseMytail(r.stdout||''):null;
-  st.textContent=p?MYTAIL.map(([k,l])=>l+' '+(p[k]?'zap.':'vyp.')).join(' · '):(r.ok?'mytail nenalezen':(r.error||'chyba'));
-  MYTAIL.forEach(([k])=>{const sw=$('#mt-'+k);if(sw){sw.checked=!!(p&&p[k]);sw.disabled=!p;}});}
+async function loadMytail(p){p=p||await sysCall('mytail');const st=$('#mt-status');if(!st)return;
+  st.textContent=p.ok?MYTAIL.map(([k,l])=>l+' '+(p[k]?'zap.':'vyp.')).join(' · '):p.raw!==undefined||/nenalezen/.test(p.error||'')?'mytail nenalezen':(p.error||'chyba');
+  MYTAIL.forEach(([k])=>{const sw=$('#mt-'+k);if(sw){sw.checked=!!(p.ok&&p[k]);sw.disabled=!p.ok;}});}
 async function setMytail(k,sw){
   const on=sw.checked,warn={funnel:on?'Funnel zveřejní panel RPIcore na internetu (https, port 8443). Chrání ho jen heslo, měj ho dlouhé. Opravdu zapnout?':null,
     lan:on?null:'Vypnout LAN access? Kdo se do domácí sítě připojuje přes Tailscale (např. WLED), ztratí přístup.',
     exit:on?null:'Vypnout exit node? Zařízení, která přes RPi chodí na internet, přijdou o spojení.'}[k];
   if(warn&&!confirm(warn)){sw.checked=!on;return;}
   MYTAIL.forEach(([x])=>{const s=$('#mt-'+x);if(s)s.disabled=true;});
-  const r=await API.shell('mytail '+k+' '+(on?'on':'off')+' 2>&1');
-  if(!(r.ok&&r.exit_code===0))toast('Chyba: '+(r.stdout||r.error||''),'err');else toast((MYTAIL.find(m=>m[0]===k)||[])[1]+' '+(on?'zapnut':'vypnut'));
-  loadMytail();}
-async function mytailOut(){const r=await API.shell('mytail status 2>&1');sheet('Tailscale (mytail)',`<pre class="out">${esc(r.stdout||r.error||'')}</pre>`);}
+  const r=await sysCall('mytail_set',{key:k,on});
+  if(!r.ok)toast('Chyba: '+(r.error||''),'err');else toast((MYTAIL.find(m=>m[0]===k)||[])[1]+' '+(on?'zapnut':'vypnut'));
+  loadMytail(r.ok?r:null);}
+async function mytailOut(){const r=await sysCall('mytail');sheet('Tailscale (mytail)',`<pre class="out">${esc(r.raw||r.error||'')}</pre>`);}
 async function serverAct(action,msg){const r=await API.post('/api/server',{action});toast(r.ok?msg:r.error||'Chyba',r.ok?'ok':'err');return r.ok;}
 function serverShutdown(){if(confirm('Zastavit RPIcore?'))serverAct('shutdown','Zastavuji…');}
 async function serverRestart(){if(confirm('Restartovat RPIcore?')&&await serverAct('restart','Restartuji… stránka se obnoví'))waitBack();}
-async function piPower(a){if(!confirm(a==='reboot'?'Restartovat Raspberry Pi?':'Vypnout Raspberry Pi? Zapnout ho půjde jen fyzicky.'))return;API.shell('systemctl '+a);toast(a==='reboot'?'RPi se restartuje…':'RPi se vypíná…');if(a==='reboot')waitBack(20000);}
+async function piPower(a){if(!confirm(a==='reboot'?'Restartovat Raspberry Pi?':'Vypnout Raspberry Pi? Zapnout ho půjde jen fyzicky.'))return;const r=await sysCall(a);if(!r.ok)return toast(r.error||'Chyba','err');toast(a==='reboot'?'RPi se restartuje…':'RPi se vypíná…');if(a==='reboot')waitBack(20000);}
 function waitBack(delay=4000){setTimeout(function poll(){fetch('/api/status',{credentials:'same-origin'}).then(r=>{if(r.ok)location.reload();else setTimeout(poll,2000);}).catch(()=>setTimeout(poll,2000));},delay);}
 function pwWhich(){const g=val('pw-which')==='gateway';['pw-gate','pw-same'].forEach(i=>{const e=document.getElementById(i);if(e)e.style.display=g?'':'none';});}
 async function changePw(btn,same){
@@ -2689,71 +2778,112 @@ async function changePw(btn,same){
 }
 async function portalUpdate(btn){const r=await busy(btn,()=>API.post('/api/portal/update'));r.ok&&r.path?toast('Portál zapsán: '+r.path):toast('Portál nejde zapsat (chybí /var/www/html?)','err');}
 
-// ── ACL ───────────────────────────────────────────────────────────────────────
-const PERM_LABELS={view_stream:'Stream kamery',talk:'Interkom',console:'Konzole / logy',modules:'Správa modulů',config:'Konfigurace',files:'Soubory',recording:'Nahrávání',snapshot:'Snímky',motion:'Režim kamery / pohyb',cast:'Google Cast',feeder:'Krmítko'};
+// ── Access: roles, what they may do, devices ───────────────────────────────────
+const ROLES={read:['Čtení','Jen se dívá. Nic nemění a nic nespouští.'],
+  editor:['Editor','Mění nastavení, ale nic nespouští, nevypíná a nenahrává.'],
+  admin:['Admin','Může všechno. Doma a přes Tailscale nepotřebuje heslo.'],
+  default:['Výchozí','Zařízení, kterým zatím nikdo nedal jinou roli.']};
+const PERM_GROUPS=[['Kamera',['view_stream','talk','recording','snapshot','motion','files_view','files']],['Domácnost',['feeder','cast']],
+  ['Raspberry Pi',['logs','system','console']],['Správa',['admin']]];
+const PERM_COLS=[['read','Vidět'],['config','Nastavení'],['modules','Ovládat']];
+const PERM_IN={read:['config','modules'],files_view:['files'],logs:['console'],system:['console']};       // PART_OF in webui/rights.py
+let ACL=null,_aclRole='read';
+/** is the right there, also as a part of another one or for all modules */
+const permOn=(perms,p)=>{const [r,m]=p.split(':');return [r,...(PERM_IN[r]||[])].some(x=>perms.includes(x)||m&&perms.includes(x+':'+m));};
+/** the boxes for a list of rights; *who* = a role, or an IP address with rights of its own */
+function permTable(who,perms){
+  // one module of a right for all of them can be taken away
+  const box=(p,label='')=>{const own=perms.includes(p)||p.includes(':')&&perms.includes(p.split(':')[0]),on=permOn(perms,p),fix=who==='admin'&&p==='admin';
+    return `<input type="checkbox" data-perm="${esc(p)}" ${on?'checked':''} ${on&&!own||fix?`disabled title="${esc(tr(fix?'Admin ho má vždycky':'Patří k jinému zapnutému oprávnění'))}"`:''} aria-label="${esc(label)}" onchange="permSet(${ja(who)},this)">`;};
+  const mods=Object.keys(ACL.scopes||{}).sort((x,y)=>(Object.keys(MODS).indexOf(x)+99)%99-(Object.keys(MODS).indexOf(y)+99)%99);
+  const row=(name,m)=>`<tr${m?'':' class="all"'}><th scope="row">${esc(name)}</th>${PERM_COLS.map(([p,l])=>`<td>${!m||ACL.scopes[m].includes(p)?box(m?p+':'+m:p,tr(l)+', '+tr(name)):`<span class="muted" title="${esc(tr('Tahle nastavení potřebují Terminál a příkazy'))}">–</span>`}</td>`).join('')}</tr>`;
+  return `<table class="pt"><thead><tr><th scope="col">Modul</th>${PERM_COLS.map(([p,l])=>`<th scope="col" title="${esc(tr(PERM_LABELS[p]||''))}">${l}</th>`).join('')}</tr></thead>
+    <tbody>${row('Všechny moduly')}${mods.map(m=>row(title(m),m)).join('')}</tbody></table>
+    ${PERM_GROUPS.map(([g,ps])=>`<div class="pg"><b>${g}</b><div class="perm-grid">${ps.map(p=>`<label class="perm">${box(p,tr(PERM_LABELS[p]||p))}${esc(PERM_LABELS[p]||p)}</label>`).join('')}</div></div>`).join('')}
+    <div class="note small" style="margin-top:12px"><b>Nastavení</b> <span>nezahrnuje složky, piny, příkazy, VPN, hotspot, Sambu, tunel a vývoj. Ty mění jen ten, kdo má Terminál a příkazy, protože se spouštějí s právy správce.</span></div>`;
+}
+const roleOpts=[...['default','read','editor','admin'].map(r=>[r,ROLES[r][0]]),['custom','Vlastní']];
+function roleHtml(){
+  const r=ACL.roles[_aclRole],[,d]=ROLES[_aclRole];
+  return `<div class="tabs" role="tablist" style="margin-bottom:10px">${['read','editor','admin','default'].map(x=>`<button role="tab" aria-selected="${x===_aclRole}" class="${x===_aclRole?'on':''}" onclick="roleShow('${x}')">${ROLES[x][0]}</button>`).join('')}</div>
+    <div class="row between" style="margin-bottom:10px"><span class="small muted">${d}</span>${r.changed?`<button class="btn sm" onclick="roleReset()">${icon('refresh')}Obnovit výchozí</button>`:''}</div>
+    ${permTable(_aclRole,r.perms)}`;
+}
+function roleShow(r){_aclRole=r;$('#acl-roles').innerHTML=roleHtml();}
+const ipKey=ip=>ip.replace(/[^a-zA-Z0-9]/g,'_'),aclOf=ip=>ACL.entries.find(e=>e.ip===ip)||{role:'default',perms:[]};
 PAGES.acl=async el=>{
-  if(!hasPerm('config')){el.innerHTML=lockedPage('config');return;}
+  if(!hasPerm('admin')){el.innerHTML=lockedPage('admin');return;}
   const r=await API.get('/api/acl');
   if(!r.ok){el.innerHTML=`<div class="card"><div class="note err">${esc(r.error)}</div></div>`;return;}
-  const meta=r.meta||{},perms=r.all_perms||[];
-  const ipKey=ip=>ip.replace(/[^a-zA-Z0-9]/g,'_');
-  const permBoxes=(cls,checked,extra='')=>perms.map(p=>`<label class="perm"><input type="checkbox" class="${cls}" data-perm="${p}" ${checked.includes(p)?'checked':''} ${extra}>${esc(PERM_LABELS[p]||p)}</label>`).join('');
+  ACL=r;const meta=r.meta||{};
   el.innerHTML=`<div class="stack">
     ${meta.mode==='acl'&&!r.has_admin?`<div class="alert">${icon('alert')}<div><b>Zatím není žádná admin IP</b> — dokud ji nenastavíš, má každý přihlášený plný přístup. Nastav níže své zařízení (označené „ty“) jako Admin.</div></div>`:''}
     ${card('Režim přístupu','lock',`<div class="radio-cards">${[['acl','IP oprávnění','Role podle IP adresy; admin IP nepotřebuje heslo.'],['login_only','Jen heslo','Každý se musí přihlásit, pak má plný přístup.'],['open','Otevřeno','Bez hesla — jen do důvěryhodné sítě!']].map(([v,l,d])=>
       `<label class="radio-card${meta.mode===v?' on':''}"><input type="radio" name="acl-mode" value="${v}" ${meta.mode===v?'checked':''} onchange="saveAclMeta()"><div><b>${l}</b><span>${d}</span></div></label>`).join('')}</div>
-      <div id="acl-meta-body" style="display:${meta.mode==='acl'?'block':'none'};margin-top:14px">
-        <div class="f"><label>Výchozí role pro nové IP</label>${sel('def-role',[['default','Výchozí (vybraná oprávnění níže)'],['custom','Vlastní'],['admin','Admin (plný přístup bez hesla)']],meta.default_role||'default')}</div>
-        <div class="f" style="margin-top:12px"><label>Výchozí oprávnění (po přihlášení)</label><div class="perm-grid">${permBoxes('def-perm',meta.default_perms||[],'onchange="saveAclMeta()"')}</div></div>
-        <div class="note small" style="margin-top:10px">Výchozí role platí jen pro nové IP. Výchozí oprávnění platí hned pro všechna zařízení s rolí Výchozí.<br>Pozor: role Admin pro novou IP pustí kohokoli z nové adresy bez hesla.</div>
-      </div>`)}
-    ${card('Zařízení podle IP','users',listOr((r.entries||[]).map(e=>`<div class="li" id="row-${ipKey(e.ip)}" data-role="${esc(e.role)}" style="align-items:flex-start">
+      ${meta.mode==='acl'?`<div style="margin-top:14px"><div class="f"><label>Role pro nová zařízení</label>${sel('def-role',roleOpts.filter(([v])=>v!=='custom'||meta.default_role==='custom'),meta.default_role||'default').replace('<select','<select onchange="saveAclMeta()"')}</div>
+        <div class="note small" style="margin-top:10px">Pozor: role Admin pro nová zařízení pustí kohokoli z nové adresy bez hesla.</div></div>`:''}`)}
+    ${meta.mode==='acl'?card('Role','users',`<div id="acl-roles">${roleHtml()}</div>`)+
+    card('Zařízení podle IP','globe',listOr((r.entries||[]).map(e=>`<div class="li" id="row-${ipKey(e.ip)}" style="align-items:flex-start">
       <div class="li-ic">${icon(e.ip===S.client_ip?'star':'globe')}</div>
       <div class="li-main"><div class="li-t mono">${esc(e.ip)}${e.ip===S.client_ip?' <span class="badge acc plain">ty</span>':''}</div>
         <div class="li-s">${dt(e.last_seen)} · ${e.count||0}×</div>
-        <input class="lbl" data-ip="${esc(e.ip)}" value="${esc(e.label||'')}" placeholder="např. můj mobil" aria-label="Popis" onchange="saveLabel(this)" style="margin-top:8px;height:36px">
-        <div class="perm-grid perm-box" style="margin-top:8px;display:${e.role==='custom'?'flex':'none'}">${permBoxes('ip-perm',e.perms||[],`onchange="savePerms(${ja(e.ip)})"`)}</div></div>
-      <div class="li-act" style="flex-direction:column;align-items:stretch">${sel('role-'+ipKey(e.ip),[['default','Výchozí'],['custom','Vlastní'],['admin','Admin']],e.role).replace('<select','<select style="height:36px" onchange="savePerms('+ja(e.ip)+')"')}
-        <button class="btn sm danger" onclick="deleteACL(${ja(e.ip)})">${icon('trash')}Smazat</button></div></div>`),'Zatím žádné IP'))}
+        <input class="lbl" data-ip="${esc(e.ip)}" value="${esc(e.label||'')}" placeholder="např. můj mobil" aria-label="Popis" onchange="saveLabel(this)" style="margin-top:8px;height:36px"></div>
+      <div class="li-act" style="flex-direction:column;align-items:stretch">${sel('role-'+ipKey(e.ip),roleOpts,e.role).replace('<select','<select aria-label="Role zařízení" style="height:36px" onchange="saveRole('+ja(e.ip)+',this)"')}
+        ${e.role==='custom'?`<button class="btn sm" onclick="permSheet(${ja(e.ip)})">${icon('sliders')}Oprávnění</button>`:''}
+        <button class="btn sm danger" onclick="deleteACL(${ja(e.ip)})">${icon('trash')}Smazat</button></div></div>`),'Zatím žádné IP')):''}
   </div>`;
-  after(el,()=>{const d=$('#def-role');if(d)d.onchange=saveAclMeta;});
 };
+const LOSE_ACCESS='Tahle stránka se ti může zamknout. Vrátit to pak půjde jen ze zařízení s rolí Admin.';
+/** would this device lose this page? (while there is no admin, every signed-in device has full access) */
+const keepsAccess=perms=>permOn(perms,'admin')||!ACL.has_admin;
+const sureToLose=()=>confirm(tr('Odebrat přístup svému zařízení?')+'\n\n'+tr(LOSE_ACCESS));
 async function saveAclMeta(){
-  const mode=(document.querySelector('input[name=acl-mode]:checked')||{}).value||'acl';
+  const mode=(document.querySelector('input[name=acl-mode]:checked')||{}).value||'acl',own=aclOf(S.client_ip);
   if(mode==='open'&&!confirm('Režim „Otevřeno“ pustí do panelu kohokoli bez hesla. Opravdu?')){render();return;}
-  const own=document.getElementById(aclRow(S.client_ip));
-  if(own&&losesAccess(own.dataset.role,rowPerms(own))&&!confirm(tr('Odebrat přístup svému zařízení?')+'\n\n'+tr(LOSE_ACCESS))){render();return;}
-  document.querySelectorAll('input[name=acl-mode]').forEach(r=>r.closest('.radio-card').classList.toggle('on',r.checked));
-  const b=$('#acl-meta-body');if(b)b.style.display=mode==='acl'?'block':'none';
-  const r=await API.post('/api/acl/meta',{mode,default_role:val('def-role')||'default',default_perms:defPerms()});
-  r.ok?toast('Uloženo'):toast(r.error,'err');refreshStatus();
+  if(mode==='acl'&&!keepsAccess(own.role==='custom'?own.perms:ACL.roles[own.role].perms)&&!sureToLose()){render();return;}
+  const r=await API.post('/api/acl/meta',{mode,...(val('def-role')?{default_role:val('def-role')}:{})});
+  r.ok?toast('Uloženo'):toast(r.error,'err');await refreshStatus();if(!r.ok||mode!==ACL.meta.mode)render();
 }
-async function savePerms(ip){
-  const row=document.getElementById(aclRow(ip));if(!row)return;
-  const role=val(aclRow(ip).replace('row','role')),perms=rowPerms(row);
-  if(ip===S.client_ip&&losesAccess(role,perms)&&!confirm(tr('Odebrat přístup svému zařízení?')+'\n\n'+tr(LOSE_ACCESS))){render();return;}
-  row.querySelector('.perm-box').style.display=role==='custom'?'flex':'none';
+/** a box was clicked: *who* = a role or an address */
+async function permSet(who,box){
+  const p=box.dataset.perm,[right,mod]=p.split(':'),role=!!ROLES[who],e=role?ACL.roles[who]:aclOf(who),mine=aclOf(S.client_ip);
+  let perms=e.perms.filter(x=>x!==p);
+  if(box.checked)perms=[...(mod?perms:perms.filter(x=>!x.startsWith(right+':'))),p];
+  else if(mod&&perms.includes(right))perms=[...perms.filter(x=>x!==right),...Object.keys(ACL.scopes).filter(m=>m!==mod&&ACL.scopes[m].includes(right)).map(m=>right+':'+m)];
+  if((role?mine.role===who:who===S.client_ip)&&permOn(e.perms,'admin')&&!keepsAccess(perms)&&!sureToLose()){box.checked=!box.checked;return;}
+  const r=role?await API.post('/api/acl/role',{role:who,perms}):await API.post('/api/acl/set',{ip:who,role:'custom',perms});
+  if(!r.ok){toast(r.error,'err');box.checked=!box.checked;return;}
+  e.perms=perms;if(role)e.changed=who!=='default';
+  // the boxes that belong to this one change as well; the place on the page and the focus stay
+  const at=document.activeElement?.dataset?.perm;
+  if(role)$('#acl-roles').innerHTML=roleHtml();else $('#sheet .sheet-b').innerHTML=permTable(who,perms);
+  if(at)document.querySelector(`${role?'#acl-roles':'#sheet'} [data-perm="${at}"]`)?.focus({preventScroll:true});
+  refreshStatus();
+}
+async function roleReset(){
+  if(!confirm(tr('Vrátit této roli původní oprávnění?')))return;
+  const r=await API.post('/api/acl/role',{role:_aclRole,perms:null});r.ok?toast('Uloženo'):toast(r.error,'err');await refreshStatus();render();
+}
+function permSheet(ip){const e=aclOf(ip);sheet(tr('Oprávnění')+' · '+(e.label||ip),permTable(ip,e.perms||[]));}
+async function saveRole(ip,s){
+  const role=s.value,e=aclOf(ip),was=e.role==='custom'?e.perms:ACL.roles[e.role]?.perms||[];
+  // own rights start with what the device could do until now
+  const perms=role!=='custom'?undefined:(e.perms||[]).length?e.perms:was.filter(p=>p!=='admin');
+  if(ip===S.client_ip&&!keepsAccess(perms||ACL.roles[role]?.perms||[])&&!sureToLose()){render();return;}
   const r=await API.post('/api/acl/set',{ip,role,perms});r.ok?toast('Uloženo'):toast(r.error,'err');
   if(ip===S.client_ip)await refreshStatus();
-  if(!r.ok||role!==row.dataset.role)render();            // the warning about a missing admin comes and goes with the role
+  await render();if(r.ok&&role==='custom'&&hasPerm('admin'))permSheet(ip);
 }
-async function saveLabel(i){const r=await API.post('/api/acl/label',{ip:i.dataset.ip,label:i.value});r.ok?toast('Popis uložen'):toast(r.error,'err');}
-const LOSE_ACCESS='Tahle stránka se ti může zamknout. Vrátit to pak půjde jen ze zařízení s rolí Admin.';
-const aclRow=ip=>'row-'+ip.replace(/[^a-zA-Z0-9]/g,'_'),permsOf=l=>[...l].map(c=>c.dataset.perm);
-const rowPerms=row=>permsOf(row.querySelectorAll('.ip-perm:checked')),defPerms=()=>permsOf(document.querySelectorAll('.def-perm:checked'));
-// with this role this device couldn't open this page any more (while there is no other admin, every signed-in device has full access)
-function losesAccess(role,perms){
-  if(role==='admin'||(document.querySelector('input[name=acl-mode]:checked')||{}).value!=='acl')return false;
-  if(![...document.querySelectorAll('.li[data-role=admin]')].some(r=>r.id!==aclRow(S.client_ip)))return false;
-  return !(role==='custom'?perms:defPerms()).includes('config');
-}
+async function saveLabel(i){const r=await API.post('/api/acl/label',{ip:i.dataset.ip,label:i.value});if(r.ok)aclOf(i.dataset.ip).label=i.value;r.ok?toast('Popis uložen'):toast(r.error,'err');}
 async function deleteACL(ip){
-  const loses=ip===S.client_ip&&losesAccess(val('def-role')||'default',defPerms());      // it comes back as a new address
+  const loses=ip===S.client_ip&&!keepsAccess(ACL.roles[val('def-role')||'default']?.perms||[]);      // it comes back as a new address
   if(!confirm(tr('Smazat adresu '+ip+' ze seznamu?')+(loses?'\n\n'+tr(LOSE_ACCESS):'')))return;const r=await API.post('/api/acl/delete',{ip});if(r.ok)render();else toast(r.error,'err');}
 
 // ── Generic module page (modules without a dedicated page, e.g. webui) ─────────
 async function pGenericModule(el){
-  const cfg=hasPerm('config')?await API.cfg(page):{};
+  const need=page==='webui'?'admin':'read:'+page;
+  if(!hasPerm(need)){el.innerHTML=modHeader(page)+lockedPage(need);return;}
+  const cfg=await API.cfg(page);
   el.innerHTML=modHeader(page)+card('Konfigurace','sliders',`<pre class="out">${esc(JSON.stringify(cfg,null,2))}</pre>`);
 }
 

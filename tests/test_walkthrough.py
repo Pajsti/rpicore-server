@@ -583,7 +583,7 @@ class RightsTest(AUTH.AuthTest):
             _, cookie = self.login(X_Test_Peer="192.168.7.20")
             self.assertNotIn("camera", self.body("/api/status", X_Test_Peer="192.168.7.20", Cookie=cookie))
             r = self.body("/api/logs", X_Test_Peer="192.168.7.20", Cookie=cookie)
-            self.assertEqual((r["perm"], r["error"]), ("console", "Nemáš oprávnění: Konzole / logy"))
+            self.assertEqual((r["perm"], r["error"]), ("logs", "Nemáš oprávnění: Logy"))
 
 
 for _name in [n for n in dir(AUTH.AuthTest) if n.startswith("test_")]:

@@ -17,6 +17,8 @@ from urllib.parse import urlparse, parse_qs, quote
 from rpicore.core.files import write_atomic
 from rpicore.core.http_server import LOOPBACK as _LOOPBACK, BoundedServer as _Server
 from rpicore.modules.base import BaseModule, ModuleInfo, num, why
+from rpicore.modules.webui import rights
+from rpicore.modules.webui.rights import ALL_PERMS, IPACLManager
 
 try:
     from rpicore.core.logger import LOG_FILE
@@ -267,302 +269,6 @@ _limiter = _LoginLimiter()
 # For a gateway with its own password. Signing in resets the counter, so with a common one somebody who
 # knows only the gateway's password could go on guessing RPIcore's.
 _gate_limiter = _LoginLimiter()
-
-
-ALL_PERMS = [
-    "view_stream",    # camera live stream
-    "talk",           # talk through the camera's speaker (intercom)
-    "console",        # shell / logs access
-    "modules",        # start/stop modules + module actions
-    "config",         # change configuration
-    "files",          # file browser + download
-    "recording",      # manual recording start/stop
-    "snapshot",       # take snapshots
-    "motion",         # motion detection / camera mode
-    "cast",           # google cast control
-    "feeder",         # fish feeder (feed now, schedule)
-]
-
-_PERM_NAMES = {"view_stream": "Stream kamery", "talk": "Interkom", "console": "Konzole / logy", "modules": "Správa modulů", "config": "Konfigurace",
-               "files": "Soubory", "recording": "Nahrávání", "snapshot": "Snímky", "motion": "Režim kamery / pohyb",
-               "cast": "Google Cast", "feeder": "Krmítko"}
-
-# /api/call → the right each module method needs. Modules run as root and many of their methods
-# can start a command, publish a port or create an account, so this is an allow-list: whatever
-# is missing here (a new method, the whole dev module) needs "console".
-_CALL_PERMS = {
-    module: {method: perm for perm, methods in rights.items() for method in methods.split()}
-    for module, rights in {
-        "camera": {
-            "view_stream": "get_mode get_status_info clip_status audio_status",
-            "snapshot":    "take_snapshot",
-            "recording":   "start_recording stop_recording is_recording save_clip",
-            "motion":      "set_mode toggle_mode",
-            "config":      "camera_controls apply_controls set_controls speakers speaker_test",
-        },
-        "fishfeeder": {
-            "feeder": "feed_now stop_feeding test_relay cycle_index times_for next_feed set_schedule "
-                      "set_params get_log get_history get_state get_status_info",
-        },
-        "googlecast": {
-            "cast": "list_devices discover play pause stop_playback set_volume mute quit_app cast_url "
-                    "cast_camera_stream cast_audio cast_radio cast_youtube use_as_speaker "
-                    "get_device_info get_status_info",
-        },
-        "media": {
-            "modules": "play pause stop_playback next_track prev_track seek set_repeat set_random "
-                       "set_volume get_volume bt_set_volume bt_get_volume current_song playback_status "
-                       "current_sink browse play_file play_track play_list queue_add queue_list queue_play "
-                       "queue_remove queue_clear list_playlists load_playlist update_library "
-                       "get_autoplay set_autoplay set_cover remove_cover play_radio list_radio add_radio "
-                       "remove_radio list_audio_cards bt_scan bt_pair bt_connect bt_disconnect bt_status "
-                       "bt_receiver_pair bt_receiver_stop_pairing bt_receiver_set bt_receiver_forget "
-                       "bt_receiver_disconnect bt_receiver_status bt_receiver_now_playing "
-                       "cast_receiver_status cast_receiver_start cast_receiver_stop spotify_engines "
-                       "set_spotify_engine spotify_state spotify_control spotify_queue get_status_info",
-            "config":  "soloist_install set_soloist_key",
-        },
-        "utility": {
-            "modules": "climate_apply get_climate get_climate_history get_stats get_history avg_stats "
-                       "get_throttle_advice list_jobs get_status_info",
-        },
-        "automation": {
-            "modules": "gpio_read gpio_write list_rules rule_commands list_switches get_status_info",
-        },
-        "smarthome": {
-            "modules": "ha_get_state ha_get_all_states ha_set_state ha_call_service ha_toggle ha_turn_on "
-                       "ha_turn_off mqtt_publish list_rules get_overview get_latest get_history get_status_info",
-        },
-        "storage": {
-            "modules": "list_mounts scan_usb_drives list_block_devices disk_usage list_shares "
-                       "list_smb_users get_status_info",
-        },
-        "network": {
-            "modules": "pihole_enable pihole_disable pihole_status pihole_gravity_update "
-                       "pihole_list_blocked get_dns_status list_vpn_peers get_vpn_status get_status_info",
-            "config":  "pihole_set_upstream pihole_whitelist pihole_blacklist generate_vpn_peer remove_vpn_peer",
-        },
-        "tailscale": {"modules": "get_ip get_hostname is_connected get_status_info"},
-        "tunnel":    {"modules": "list_routes get_status_info"},
-    }.items()
-}
-
-
-def _call_perm(module: str, method: str, has_args: bool) -> str:
-    """The right needed to call module.method through /api/call."""
-    if module == "webui" or method == "get_config":
-        return "config"
-    if has_args and module == "camera" and method in ("take_snapshot", "start_recording"):
-        return "console"             # the argument is a path that gets overwritten, as root
-    return _CALL_PERMS.get(module, {}).get(method, "console")
-
-
-class IPACLManager:
-    """
-    Tracks IPs that connect to the webui and controls their permissions.
-
-    Roles:
-      admin   — full access, login not required
-      custom  — explicit permission list from ALL_PERMS
-      default — meta default_perms (by default nothing beyond dashboard stats)
-
-    Modes (_meta.mode):
-      acl        — IP roles apply, admins on the LAN / Tailscale skip login
-      login_only — login required, everyone gets all perms
-      open       — no auth at all on the LAN / Tailscale
-    Requests from the internet (Funnel, tunnels, port forwarding) always need the password.
-
-    Storage: ~/.config/rpicore/ip_acl.json
-    """
-
-    SAVE_INTERVAL = 600  # seconds — hit counters (last_seen/count) are flushed lazily to spare the SD card
-
-    def __init__(self):
-        self._path = Path.home() / ".config/rpicore/ip_acl.json"
-        self._good = self._path.with_name("ip_acl.json.good")      # copy from the last change of the rules
-        self._lock = threading.Lock()
-        self._data: dict = {}
-        self._dirty = False
-        self._last_save = 0.0
-        self._load()
-
-    @staticmethod
-    def _read(path: Path) -> dict:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
-            raise ValueError("unexpected content")
-        return data
-
-    def _load(self):
-        self._data = {}
-        if self._path.exists():             # no file = a new installation, even if there is a copy
-            try:
-                self._data = self._read(self._path)
-                if not self._good.exists():
-                    write_atomic(self._good, json.dumps(self._data, indent=2), mode=0o600)
-            except OSError as exc:
-                _log.warning("Could not copy ip_acl.json: %s", exc)
-            except Exception as exc:
-                # A damaged list must not look like a new installation: there everyone who logs in may
-                # do everything until the first admin is chosen.
-                try:
-                    self._data = self._read(self._good)
-                    _log.error("ip_acl.json is damaged (%s), using the copy from the last change of the rules", exc)
-                except Exception:
-                    self._data = {"_meta": {"mode": "acl", "default_role": "default", "default_perms": [],
-                                            "locked": True}}
-                    _log.error("ip_acl.json is damaged (%s) and has no copy, so nobody gets any rights. To set "
-                               "them again, delete %s and restart RPIcore.", exc, self._path)
-        if "_meta" not in self._data:
-            self._data["_meta"] = {
-                "mode":          "acl",
-                "enabled":       True,
-                "default_role":  "default",
-                "default_perms": [],
-            }
-        m = self._data["_meta"]
-        if "mode" not in m:
-            m["mode"] = "acl" if m.get("enabled", True) else "open"
-
-    def _save(self, force: bool = True):
-        """Persist. Caller holds the lock. force=False only flushes every SAVE_INTERVAL."""
-        self._dirty = True
-        if not force and time.time() - self._last_save < self.SAVE_INTERVAL:
-            return
-        try:
-            text = json.dumps(self._data, indent=2)
-            write_atomic(self._path, text, sync=force)
-            if force:
-                write_atomic(self._good, text, mode=0o600, sync=False)
-            self._dirty = False
-            self._last_save = time.time()
-        except Exception as exc:
-            _log.warning("Could not save ip_acl.json: %s", exc)
-
-    def flush(self):
-        with self._lock:
-            if self._dirty:
-                self._save()
-
-    def touch(self, ip: str):
-        """Log an IP hit. Creates entry with meta default role if unknown."""
-        now = __import__("datetime").datetime.now().isoformat(timespec="seconds")
-        with self._lock:
-            if ip == "_meta":
-                return
-            if ip not in self._data:
-                meta = self._data.get("_meta", {})
-                self._data[ip] = {
-                    "role":       meta.get("default_role", "default"),
-                    "label":      "",
-                    "first_seen": now,
-                    "last_seen":  now,
-                    "count":      1,
-                    "perms":      list(meta.get("default_perms", [])),
-                }
-                self._save()           # new IP → write immediately
-            else:
-                self._data[ip]["last_seen"] = now
-                self._data[ip]["count"] = self._data[ip].get("count", 0) + 1
-                self._save(force=False)
-
-    def _mode(self) -> str:
-        return self._data.get("_meta", {}).get("mode", "acl")
-
-    def is_admin(self, ip: str) -> bool:
-        with self._lock:
-            mode = self._mode()
-            if mode == "open":
-                return True
-            if mode == "login_only":
-                return False
-            return self._data.get(ip, {}).get("role") == "admin"
-
-    def has_admin(self) -> bool:
-        return any(v.get("role") == "admin" for k, v in self._data.items() if k != "_meta")
-
-    def get_perms(self, ip: str) -> list[str]:
-        with self._lock:
-            mode = self._mode()
-            if mode in ("open", "login_only"):
-                return ALL_PERMS[:]
-            if not self.has_admin() and not self._data.get("_meta", {}).get("locked"):
-                # Bootstrap: on a fresh install nobody is admin yet, and without
-                # this a logged-in owner couldn't even open the ACL page to fix it.
-                return ALL_PERMS[:]
-            entry = self._data.get(ip, {})
-            role  = entry.get("role", "default")
-            if role == "admin":
-                return ALL_PERMS[:]
-            if role == "custom":
-                return list(entry.get("perms", []))
-            return list(self._data.get("_meta", {}).get("default_perms", []))
-
-    def has_perm(self, ip: str, perm: str) -> bool:
-        return perm in self.get_perms(ip)
-
-    def set_role(self, ip: str, role: str, perms: list | None = None) -> dict:
-        if role not in ("admin", "custom", "default"):
-            return {"ok": False, "error": "Invalid role"}
-        with self._lock:
-            if ip not in self._data or ip == "_meta":
-                return {"ok": False, "error": "IP not found"}
-            self._data[ip]["role"] = role
-            if role == "admin":
-                self._data.get("_meta", {}).pop("locked", None)
-            if role == "custom" and perms is not None:
-                self._data[ip]["perms"] = [p for p in perms if p in ALL_PERMS]
-            self._save()
-        return {"ok": True}
-
-    def set_label(self, ip: str, label: str) -> dict:
-        with self._lock:
-            if ip not in self._data or ip == "_meta":
-                return {"ok": False, "error": "IP not found"}
-            self._data[ip]["label"] = str(label)[:64]
-            self._save()
-        return {"ok": True}
-
-    def delete(self, ip: str) -> dict:
-        with self._lock:
-            if ip not in self._data or ip == "_meta":
-                return {"ok": False, "error": "IP not found"}
-            del self._data[ip]
-            self._save()
-        return {"ok": True}
-
-    def get_meta(self) -> dict:
-        with self._lock:
-            return dict(self._data.get("_meta", {}))
-
-    def set_meta(self, enabled: bool | None = None,
-                 mode: str | None = None,
-                 default_role: str | None = None,
-                 default_perms: list | None = None) -> dict:
-        with self._lock:
-            m = self._data.setdefault("_meta", {})
-            if mode is not None:
-                if mode not in ("acl", "login_only", "open"):
-                    return {"ok": False, "error": "Invalid mode"}
-                m["mode"] = mode
-                m["enabled"] = (mode == "acl")
-            elif enabled is not None:
-                m["enabled"] = bool(enabled)
-                m["mode"] = "acl" if bool(enabled) else "open"
-            if default_role is not None:
-                if default_role not in ("admin", "custom", "default"):
-                    return {"ok": False, "error": "Invalid role"}
-                m["default_role"] = default_role
-            if default_perms is not None:
-                m["default_perms"] = [p for p in default_perms if p in ALL_PERMS]
-            self._save()
-        return {"ok": True}
-
-    def list_all(self) -> list[dict]:
-        with self._lock:
-            return [{"ip": ip, **v} for ip, v in sorted(
-                self._data.items(), key=lambda x: x[1].get("last_seen", ""), reverse=True
-            ) if ip != "_meta"]
 
 
 _acl = IPACLManager()
@@ -915,7 +621,7 @@ class _H(BaseHTTPRequestHandler):
     def _signed_in(self) -> bool:
         return self._cli() or (self._login_free() and _acl.is_admin(self._client_ip())) or _store.valid(self._cookie())
 
-    def _still_allowed(self, perm: str = ""):
+    def _still_allowed(self, *perms: str):
         """For endless streams: a function that says whether the client may go on. Asks again every
         2 s, so a logout, a new password or a removed permission also ends what is already open."""
         due = 0.0
@@ -925,8 +631,12 @@ class _H(BaseHTTPRequestHandler):
             if time.monotonic() < due:
                 return True
             due = time.monotonic() + 2
-            return self._signed_in() and (not perm or self._cli() or _acl.has_perm(self._client_ip(), perm))
+            return self._signed_in() and self._may(*perms)
         return check
+
+    def _may(self, *perms: str) -> bool:
+        """Has the client at least one of these rights?"""
+        return self._cli() or _acl.has_perm(self._client_ip(), *perms)
 
     def _authed(self) -> bool:
         if self._cli():
@@ -943,11 +653,13 @@ class _H(BaseHTTPRequestHandler):
             return list(ALL_PERMS)
         return _acl.get_perms(self._client_ip())
 
-    def _require_perm(self, perm: str) -> bool:
-        """Return True if allowed. Sends 403 JSON and returns False if not."""
-        if self._cli() or _acl.has_perm(self._client_ip(), perm):
+    def _require_perm(self, *perms: str) -> bool:
+        """Return True if the client has at least one of them. Sends 403 JSON and returns False if not."""
+        if self._may(*perms):
             return True
-        self._json({"ok": False, "error": f"Nemáš oprávnění: {_PERM_NAMES.get(perm, perm)}", "perm": perm}, 403)
+        right, _, module = perms[0].partition(":")
+        self._json({"ok": False, "error": f"Nemáš oprávnění: {rights.PERM_NAMES.get(right, right)}", "perm": right,
+                    **({"module": module} if module else {})}, 403)
         return False
 
     def _login_redirect(self):
@@ -1021,38 +733,41 @@ class _H(BaseHTTPRequestHandler):
             return self._send(200, "text/html; charset=utf-8", html.encode(), nocache=True)
 
         if p == "/api/status":
-            d = self.webui._api_status(self._perms())
-            d["perms"] = self._perms()
+            perms = self._perms()
+            d = self.webui._api_status(perms)
+            d["perms"] = rights.expand(perms)
             d["is_admin"] = self._cli() or _acl.is_admin(self._client_ip())
+            d["role"] = "admin" if self._cli() else _acl.role_of(self._client_ip())
             d["client_ip"] = self._client_ip()
             return self._json(d)
         if p == "/api/logs":
-            if not self._require_perm("console"): return
+            if not self._require_perm("logs"): return
             try:
                 n = max(1, min(int(qs.get("n", ["200"])[0]), 5000))
             except ValueError:
                 n = 200
             return self._json(self.webui._api_logs(n, qs.get("mod", [""])[0]))
         if p == "/api/logs/stream":
-            if not self._require_perm("console"): return
+            if not self._require_perm("logs"): return
             return self._sse_logs()
         if p == "/api/events/stream":   # S-1: push událostí (appka, oznámení)
             since = self.headers.get("Last-Event-ID") or qs.get("since", [""])[0]
             return self._sse_events(int(since) if str(since).isdigit() else None,
                                     [t for t in qs.get("types", [""])[0].split(",") if t])
         if p.startswith("/api/config/"):
-            if not self._require_perm("config"): return
-            return self._json(self.webui._api_get_config(p.split("/")[-1]))
+            name = p.split("/")[-1]
+            if not self._require_perm("admin" if name == "webui" else f"read:{name}"): return
+            return self._json(self.webui._api_get_config(name))
         if p == "/api/files":
-            if not self._require_perm("files"): return
+            if not self._require_perm("files_view"): return
             return self._json(self.webui._api_list_files(qs.get("folder", [""])[0]))
         if p == "/api/files/download":
-            if not self._require_perm("files"): return
+            if not self._require_perm("files_view"): return
             return self.webui._api_download_file(self, qs.get("path", [""])[0],
                                                  inline=qs.get("inline", ["0"])[0] == "1",
                                                  low=qs.get("q", [""])[0] == "low")
         if p == "/api/media/cover":     # obal písničky: nahraný, nebo vložený v souboru
-            if not self._require_perm("modules"): return
+            if not self._require_perm("read:media"): return
             f = qs.get("file", [""])[0]
             if not f:
                 return self._json({"ok": False, "error": "file chybí"})   # sonda appky: endpoint existuje
@@ -1072,16 +787,19 @@ class _H(BaseHTTPRequestHandler):
                 pass
             return
         if p == "/api/module/methods":   # veřejné metody modulu (CLI: nápověda, doplňování)
-            if not self._require_perm("modules"): return
-            return self._json(self.webui._api_module_methods(qs.get("module", [""])[0]))
+            name = qs.get("module", [""])[0]
+            if not self._require_perm(f"modules:{name}"): return
+            return self._json(self.webui._api_module_methods(name))
         if p == "/api/wol/devices":
-            if not self._require_perm("modules"): return
+            if not self._require_perm("read:network"): return
             return self._json(self.webui._api_wol_devices())
         if p == "/api/acl":
-            if not self._require_perm("config"): return
-            return self._json({"ok": True, "entries": _acl.list_all(),
-                               "all_perms": ALL_PERMS, "meta": _acl.get_meta(),
-                               "has_admin": _acl.has_admin()})
+            if not self._require_perm("admin"): return
+            mgr = self.webui._manager
+            return self._json({"ok": True, "entries": _acl.list_all(), "roles": _acl.roles(),
+                               "all_perms": ALL_PERMS, "meta": _acl.get_meta(), "has_admin": _acl.has_admin(),
+                               "scopes": {m: rights.scopes(m) for m in (mgr.available_modules() if mgr else [])
+                                          if m != "webui"}})
         self._json({"ok": False, "error": "not found"}, 404)
 
     def _login(self, body: dict, store: _SessionStore) -> dict | None:
@@ -1157,27 +875,25 @@ class _H(BaseHTTPRequestHandler):
             if not self._require_perm("config"): return
             return self._json({"ok": True, "path": w.create_portal_page()})
         if p == "/api/module":
-            if not self._require_perm("modules"): return
+            if not self._require_perm(f"modules:{body.get('module', '')}"): return
             return self._json(w._api_module_action(body))
         if p == "/api/call":
-            perm = _call_perm(str(body.get("module", "")), str(body.get("method", "")),
-                              bool(body.get("args") or body.get("kwargs")))
-            if not self._require_perm(perm): return
+            if not all(self._require_perm(*needs) for needs in w._call_needs(body)): return
             return self._json(w._api_call(body))
         if p == "/api/shell":
             if not self._require_perm("console"): return
             return self._json(w._api_shell(body))
         if p == "/api/server":
             # restart / shut down the whole service → same right as the shell, not just modules
-            if not self._require_perm("console"): return
+            if not self._require_perm("system"): return
             return self._json(w._api_server_action(body))
         if p == "/api/system":
             # Fixed system actions (reboot/poweroff, fan, mytail) without a generic shell –
             # usable from the watch relay, which blocks /api/shell. Same right as the shell.
-            if not self._require_perm("console"): return
+            if not self._require_perm("system"): return
             return self._json(w._api_system(body))
         if p == "/api/password":
-            if not self._require_perm("config"): return
+            if not self._require_perm("admin"): return
             return self._json(w._api_change_password(body, self._cookie()))
         if p == "/api/camera/mode":
             if not self._require_perm("motion"): return
@@ -1195,22 +911,22 @@ class _H(BaseHTTPRequestHandler):
             if not self._require_perm("files"): return
             return self._json(w._api_delete_file(body.get("path", "")))
         if p == "/api/wol":
-            if not self._require_perm("modules"): return
+            if not self._require_perm("modules:network"): return
             return self._json(w._api_wol(body))
         if p == "/api/wol/devices":
-            if not self._require_perm("config"): return
+            if not self._require_perm("config:network"): return
             return self._json(w._api_wol_devices_save(body))
+        if p.startswith("/api/acl/") and not self._require_perm("admin"):
+            return
+        if p == "/api/acl/role":
+            return self._json(_acl.set_role_perms(str(body.get("role", "")), body.get("perms")))
         if p == "/api/acl/set":
-            if not self._require_perm("config"): return
             return self._json(_acl.set_role(body.get("ip", ""), body.get("role", "default"), body.get("perms")))
         if p == "/api/acl/label":
-            if not self._require_perm("config"): return
             return self._json(_acl.set_label(body.get("ip", ""), body.get("label", "")))
         if p == "/api/acl/delete":
-            if not self._require_perm("config"): return
             return self._json(_acl.delete(body.get("ip", "")))
         if p == "/api/acl/meta":
-            if not self._require_perm("config"): return
             return self._json(_acl.set_meta(
                 mode=body.get("mode"),
                 enabled=body.get("enabled"),
@@ -1218,8 +934,9 @@ class _H(BaseHTTPRequestHandler):
                 default_perms=body.get("default_perms"),
             ))
         if p.startswith("/api/config/"):
-            if not self._require_perm("config"): return
-            return self._json(w._api_set_config(p.split("/")[-1], body))
+            name = p.split("/")[-1]
+            if not all(self._require_perm(*needs) for needs in w._config_needs(name, body)): return
+            return self._json(w._api_set_config(name, body))
         self._json({"ok": False, "error": "not found"}, 404)
 
     def _set_cookie(self, token: str, max_age: int = -1):
@@ -1402,7 +1119,7 @@ class _H(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         last_ping = time.time()
-        allowed = self._still_allowed("console")
+        allowed = self._still_allowed("logs")
         try:
             for line in _follow_log(Path(LOG_FILE), lambda: not self.webui._stopping.is_set() and allowed()):
                 if line is not None:
@@ -1421,8 +1138,7 @@ class _H(BaseHTTPRequestHandler):
         def allowed(event: str) -> bool:
             if types and not any(event.startswith(t) for t in types):
                 return False
-            need = next((pm for pre, pm in _EVENT_PERMS if event.startswith(pre)), "modules")
-            return need in self._perms()            # asked for each event: the permissions may change
+            return self._may(*rights.event_needs(event))        # asked for each event: the rights may change
 
         q = self.webui._events_subscribe()
         self.send_response(200)
@@ -1459,8 +1175,6 @@ class _H(BaseHTTPRequestHandler):
             self.webui._events_unsubscribe(q)
 
 
-# S-1: které oprávnění je potřeba k události (první shoda prefixu; jinak "modules")
-_EVENT_PERMS = [("camera.", "view_stream"), ("fishfeeder.", "feeder"), ("dev.", "console"), ("cast.", "cast")]
 # Šum, který se ven neposílá (_core.* nese nesserializovatelné objekty, system.stats chodí každých 10 s)
 _EVENT_SKIP = ("_core.", "system.stats")
 _ALERT_COOLDOWN_S = 600
@@ -1691,7 +1405,8 @@ class WebuiModule(BaseModule):
         try:
             html = html_path.read_text(encoding="utf-8")
             return (html.replace("<!-- INITIAL_PAGE -->",
-                                 f'<script>window.__INITIAL_PAGE__="{initial_page}";</script>')
+                                 f'<script>window.__INITIAL_PAGE__="{initial_page}";'
+                                 f'window.__PERMS__={json.dumps(rights.PERM_NAMES, ensure_ascii=False)};</script>')
                         .replace("<!-- I18N -->", _i18n_scripts()))
         except Exception as e:
             return f"<html><body><h1>Dashboard load error: {e}</h1></body></html>"
@@ -1789,23 +1504,23 @@ class WebuiModule(BaseModule):
                "ui": mgr._config.get("ui", default={}) or {},
                "gateway": bool(self._config.get("gateway"))}
         broken = getattr(mgr._config, "broken", "")
-        if broken and (perms is None or "config" in perms):
+        if broken and (perms is None or rights.allows(perms, "config")):
             out["config_broken"] = broken
         if clim and clim.get("enabled"):
             out["climate"] = clim
         cam = mgr._loaded.get("camera")
         if (cam and cam.status.value == "running" and perms is not None
-                and "view_stream" in perms):
+                and rights.allows(perms, "view_stream", "read:camera")):
             out["camera"] = cam.live_state()
         ff = mgr._loaded.get("fishfeeder")
-        if ff and perms is not None and "feeder" in perms:
+        if ff and perms is not None and rights.allows(perms, "feeder", "read:fishfeeder"):
             try:
                 out["feeder"] = ff.get_state()
             except Exception:
                 pass
         md = mgr._loaded.get("media")
         if (md and md.status.value == "running" and perms is not None
-                and "modules" in perms):
+                and rights.allows(perms, "read:media")):
             out["media"] = self._media_state(md)
         # auto-start flags for modules that aren't loaded
         for name in out["available"]:
@@ -1911,6 +1626,26 @@ class WebuiModule(BaseModule):
             cfg = mgr._loaded[module]._config   # includes runtime defaults
         return _redact(cfg)
 
+    def _config_needs(self, module: str, body: dict) -> list[tuple[str, ...]]:
+        """The rights for these settings. What stays as it is needs none, a form sends all of its fields."""
+        now = self._config if module == "webui" else {}
+        if self._manager and module in self._manager.available_modules():
+            mod = self._manager._loaded.get(module)
+            now = mod._config if mod else self._manager._config.get_module_config(module) or {}
+
+        def value(key: str):
+            at = now
+            for part in key.split("."):
+                at = at.get(part) if isinstance(at, dict) else None
+            return at
+        changed = [k for k, v in body.items() if v != "•••" and value(k) != v]
+        needs = [rights.config_needs(module, k) for k in changed]
+        for key in changed:
+            secret = rights.secret_for(module, key)
+            if secret and secret not in changed and value(secret):
+                needs.append(("console",))
+        return needs or [rights.config_needs(module, "")]
+
     def _api_set_config(self, module, body):
         mgr = self._manager
         if not mgr: return {"ok": False, "error": "no manager"}
@@ -1986,6 +1721,16 @@ class WebuiModule(BaseModule):
             doc = (inspect.getdoc(fn) or "").strip().split(chr(10))[0][:120]
             out.append({"name": attr, "sig": sig, "doc": doc})
         return {"ok": True, "methods": out}
+
+    def _call_needs(self, body: dict) -> list[tuple[str, ...]]:
+        """The rights for a call: one of each group."""
+        module, method = str(body.get("module", "")), str(body.get("method", ""))
+        args, kwargs = body.get("args") or [], body.get("kwargs") or {}
+        needs = [rights.call_needs(module, method, bool(args or kwargs))]
+        mod = self._manager._loaded.get(module) if self._manager else None
+        if mod is not None and isinstance(args, list) and isinstance(kwargs, dict):
+            needs += rights.rule_needs(mod, method, args, kwargs)
+        return needs
 
     def _api_call(self, body):
         mgr    = self._manager

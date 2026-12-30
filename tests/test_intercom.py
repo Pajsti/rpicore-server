@@ -264,8 +264,9 @@ class TalkRouteTest(unittest.TestCase):
         self.manager._loaded.clear(); self.assertEqual(self.post()[0], 503)
 
     def test_rights_of_the_methods(self):
-        self.assertIn("talk", W.ALL_PERMS); self.assertIn("talk", W._PERM_NAMES)
-        self.assertEqual([W._call_perm("camera", m, False) for m in ("speakers", "speaker_test", "talk")], ["config", "config", "console"])
+        self.assertIn("talk", W.ALL_PERMS)
+        self.assertEqual([W.rights.call_needs("camera", m) for m in ("speakers", "speaker_test", "talk")],
+                         [("read:camera",), ("talk", "modules:camera"), ("console",)])
 
 
 if __name__ == "__main__":
