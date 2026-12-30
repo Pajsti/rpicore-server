@@ -7,7 +7,9 @@ nespouštějí druhou kopii modulů. `serve` je samotná služba (spouští ji s
     rpicore                      přehled (= rpicore status)
     rpicore status [MODUL]       stav serveru / modulu
     rpicore start|stop|restart MODUL
-    rpicore config MODUL [KLÍČ [HODNOTA]]
+    rpicore config [MODUL [KLÍČ [HODNOTA]]]     bez klíče otevře nabídku
+    rpicore feed | camera | media | climate | rule | button | gpio | job | home | storage | network | cast
+            tunnel | tailscale | access | password | dev | system | portal | events     (rpicore.cli.commands)
     rpicore call MODUL [METODA [ARGUMENTY…]]
     rpicore logs [-f] [-n 100] [-m MODUL]
     rpicore shell                interaktivní režim s doplňováním (Tab)
@@ -193,9 +195,32 @@ class Group(click.Group):
             ctx.exit(1)
 
 
+class Root(Group):
+    """Všechny příkazy: nápověda po skupinách, moduly jdou napsat i svým jménem."""
+
+    ALIASES = {"smarthome": "home", "automation": "rule", "googlecast": "cast", "fishfeeder": "feed"}
+    SECTIONS = (
+        ("Server a moduly", "status list monitor start stop restart enable disable autostart config logs events service"),
+        ("Části RPIcore", "feed camera media climate rule button gpio job home storage network cast"),
+        ("Přístup a zařízení", "tunnel tailscale access password portal system"),
+        ("Pro pokročilé", "call run dev shell serve"),
+    )
+
+    def get_command(self, ctx, name):
+        return super().get_command(ctx, name if name in self.commands else self.ALIASES.get(name, name))
+
+    def format_commands(self, ctx, formatter):
+        left = {n: c for n, c in self.commands.items() if not c.hidden}
+        for title, names in (*self.SECTIONS, ("Další", None)):
+            rows = [(n, left.pop(n).get_short_help_str(72)) for n in (names.split() if names else sorted(left)) if n in left]
+            if rows:
+                with formatter.section(title):
+                    formatter.write_dl(rows)
+
+
 # ── kořen ──────────────────────────────────────────────────────────────────────
 
-@click.group(cls=Group, invoke_without_command=True,
+@click.group(cls=Root, invoke_without_command=True,
              context_settings={"help_option_names": ["-h", "--help"], "max_content_width": 100})
 @click.version_option(VERSION, prog_name="rpicore")
 @click.option("--url", envvar="RPICORE_URL", default=None, metavar="URL",
@@ -209,7 +234,9 @@ def cli(ctx, url, verbose):
     Příklady:
       rpicore                         přehled serveru
       rpicore restart camera          restart modulu
-      rpicore config utility climate.altitude_m 392
+      rpicore config                  nastavení v nabídce se šipkami
+      rpicore config utility climate.altitude_m 250
+      rpicore media radio play 1      pustí první rádio
       rpicore call media set_volume 40
       rpicore logs -f -m camera       živý log kamery
       rpicore shell                   interaktivní režim (Tab doplňuje)
@@ -355,10 +382,20 @@ def _module_cmd(action: str, verb: str, help_text: str):
         st = c.status()
         for m in modules:
             _check_module(st, m)
+        bad = False
+        for m in modules:
             if m == "webui" and action in ("stop", "disable"):
                 raise CliError("WebUI nejde zastavit – přes něj CLI se službou mluví. Zastav celou službu: rpicore service stop")
-            c.module_action(m, action)
-            _ok(f"{m}: {verb}")
+            try:
+                c.module_action(m, action)
+                _ok(f"{m}: {verb}")
+            except CliError as e:
+                if len(modules) == 1:
+                    raise
+                bad = True
+                _err(f"{m}: {e}")
+        if bad:
+            ctx.exit(1)
     cmd.__doc__ = help_text
     return cmd
 
@@ -387,31 +424,50 @@ def autostart(ctx, module, state):
 # ── konfigurace ────────────────────────────────────────────────────────────────
 
 @cli.command("config")
-@click.argument("module")
+@click.argument("module", required=False)
 @click.argument("key", required=False)
 @click.argument("value", required=False)
 @click.option("--json", "as_json", is_flag=True, help="Výstup jako JSON.")
+@click.option("-l", "--list", "as_list", is_flag=True, help="Jen vypsat, bez nabídky.")
 @click.pass_context
-def config(ctx, module, key, value, as_json):
-    """Zobrazí nebo změní konfiguraci MODULU.
+def config(ctx, module, key, value, as_json, as_list):
+    """Nastavení modulů: nabídka se šipkami, výpis, nebo změna jedné hodnoty.
 
     \b
-    rpicore config media                     celá konfigurace
-    rpicore config media spotify             jen část
-    rpicore config media volume 60           nastaví hodnotu (uloží se a platí hned)
+    rpicore config                           nabídka všech modulů
+    rpicore config media                     nabídka nastavení modulu
+    rpicore config media --list              jen vypíše všechno
+    rpicore config media spotify             vypíše jen část
+    rpicore config media volume 60           nastaví hodnotu
     rpicore config utility climate.enabled false
     Hodnota se čte jako YAML: 7, 3.5, true, null, [07:15, "19:00"].
     """
+    from rpicore.cli import configure, fields, ui
     c = _client(ctx)
-    _check_module(c.status(), module)
-    cfg = c.config(module)
+    st = c.status()
+    menu = ui.possible() and not as_json and not as_list
+    if not module:
+        if not menu:
+            raise CliError(f"Napiš, který modul: rpicore config MODUL. Moduly: {', '.join(_module_names(st))}")
+        while True:
+            state = {n: (STATUS_TXT.get(i.get("status", ""), ""), STATUS_COLOR.get(i.get("status", ""), "")) for n, i in st.get("modules", {}).items()}
+            name = configure.pick_module(_module_names(st), state)
+            if name is None:
+                return
+            _edit_config(c, st, name)
+            st = c.status()
+    _check_module(st, module)
     if value is not None:
         v = _parse_value(value)
-        c.set_config(module, {key: v})
-        _ok(f"{module}.{key} = {json.dumps(v, ensure_ascii=False)}")
-        if module not in ("utility", "camera", "media", "fishfeeder", "webui"):
-            click.echo(_dim("  Některé změny se projeví až po: rpicore restart " + module))
+        running = (st.get("modules", {}).get(module) or {}).get("status") == "running"
+        configure.save(c, module, {key: v}, running)
+        _ok(f"{module}.{key} = {json.dumps(_redact(v, key), ensure_ascii=False)}")
+        if fields.needs_restart(module, [key]) and (running or module == "webui"):
+            click.echo(_dim("  Projeví se až po: rpicore " + ("service restart" if module == "webui" else "restart " + module)))
         return
+    if not key and menu:
+        return _edit_config(c, st, module)
+    cfg = c.config(module)
     if key:
         cur: Any = cfg
         for part in key.split("."):
@@ -428,6 +484,13 @@ def config(ctx, module, key, value, as_json):
             click.echo(f"  {click.style(k.ljust(w), fg='cyan')}  {_fmt_val(v)}")
     else:
         click.echo(_fmt_val(_redact(cfg, key or "")))
+
+
+def _edit_config(c: Client, st: dict, module: str) -> None:
+    from rpicore.cli import configure
+    running = (st.get("modules", {}).get(module) or {}).get("status") == "running"
+    if configure.Editor(c, module, running, SECRET_WORDS).run():
+        _ok(f"{module}: nastavení uloženo")
 
 
 # ── volání metod ───────────────────────────────────────────────────────────────
@@ -501,118 +564,6 @@ def logs(ctx, lines, follow, mod):
         click.echo()
 
 
-# ── zkratky ────────────────────────────────────────────────────────────────────
-
-@cli.command("feed")
-@click.argument("action", required=False, type=click.Choice(["now", "stop", "status"]), default="status")
-@click.option("-y", "--yes", is_flag=True, help="Neptat se na potvrzení.")
-@click.pass_context
-def feed(ctx, action, yes):
-    """Krmítko: status | now (nakrmit teď) | stop (přerušit krmení)."""
-    c = _client(ctx)
-    if action == "now":
-        if not yes and not click.confirm("Opravdu nakrmit teď?"):
-            return
-        c.call("fishfeeder", "feed_now")
-        _ok("Krmím…")
-    elif action == "stop":
-        c.call("fishfeeder", "stop_feeding")
-        _ok("Krmení přerušeno")
-    else:
-        s = c.call("fishfeeder", "get_state")
-        click.echo(f"  Stav        {'krmí' if s.get('feeding') else 'připraveno'}")
-        click.echo(f"  Další       {_when(s.get('next_feed'))}")
-        lf = s.get("last_feed") or {}
-        if isinstance(lf, dict) and lf.get("ts"):
-            click.echo(f"  Naposledy   {_when(lf['ts'])}" + _dim(f"  ({lf.get('source', '')}, {lf.get('result', '')})"))
-        else:
-            click.echo(f"  Naposledy   {_when(lf) if lf else '—'}")
-        click.echo(f"  Rozvrh      {'zapnutý' if s.get('schedule_enabled') else 'vypnutý'}  ·  {', '.join(s.get('feed_times') or []) or '—'}")
-
-
-@cli.command("camera")
-@click.argument("action", required=False, type=click.Choice(["status", "home", "away", "toggle", "clip"]), default="status")
-@click.pass_context
-def camera(ctx, action):
-    """Kamera: status | home (Doma, vypnutá) | away (Pryč, hlídá) | toggle | clip (uložit klip)."""
-    c = _client(ctx)
-    if action in ("home", "away"):
-        c.call("camera", "set_mode", action)
-        _ok(f"Režim kamery: {'Doma' if action == 'home' else 'Pryč'}")
-    elif action == "toggle":
-        m = c.call("camera", "toggle_mode")
-        _ok(f"Režim kamery: {'Doma' if m == 'home' else 'Pryč'}")
-    elif action == "clip":
-        r = c.call("camera", "save_clip", timeout=120)
-        _ok(f"Klip: {r}")
-    else:
-        mode = c.call("camera", "get_mode")
-        click.echo(f"  Režim     {'Doma (kamera vypnutá)' if mode == 'home' else 'Pryč (hlídá)'}")
-        click.echo(f"  Nahrává   {'ano' if c.call('camera', 'is_recording') else 'ne'}")
-
-
-@cli.command("media")
-@click.argument("action", required=False, default="status",
-                type=click.Choice(["status", "play", "pause", "stop", "next", "prev", "vol", "queue"]))
-@click.argument("value", required=False, type=int)
-@click.pass_context
-def media(ctx, action, value):
-    """Hudba: status | play | pause | stop | next | prev | vol [0–100] | queue."""
-    c = _client(ctx)
-    simple = {"play": "play", "pause": "pause", "stop": "stop_playback", "next": "next_track", "prev": "prev_track"}
-    if action in simple:
-        c.call("media", simple[action])
-        _ok({"play": "Hraje", "pause": "Pauza / pokračování", "stop": "Zastaveno", "next": "Další", "prev": "Předchozí"}[action])
-        return
-    if action == "vol":
-        if value is None:
-            click.echo(f"  Hlasitost {c.call('media', 'get_volume')} %")
-        else:
-            c.call("media", "set_volume", max(0, min(100, value)))
-            _ok(f"Hlasitost {max(0, min(100, value))} %")
-        return
-    if action == "queue":
-        q = c.call("media", "queue_list") or {}
-        items = q.get("items") or []
-        if not items:
-            click.echo("  Fronta je prázdná.")
-        for i in items:
-            cur = i.get("pos") == q.get("current")
-            name = i.get("title") or (i.get("file") or "").rsplit("/", 1)[-1]
-            click.echo(("▶ " if cur else "  ") + f"{i.get('pos', 0) + 1:3d}. {name}" + _dim(f"  {_mmss(i.get('duration'))}"))
-        return
-    m = c.status().get("media")
-    if not m:
-        raise CliError("Modul media neběží.")
-    click.echo("\n".join(l for l in _render_overview({"media": m}) if l.strip().startswith("Média")) or "  —")
-
-
-@cli.command("climate")
-@click.option("--json", "as_json", is_flag=True)
-@click.pass_context
-def climate(ctx, as_json):
-    """Teplota, vlhkost a tlak z čidla BME280."""
-    c = _client(ctx).status().get("climate")
-    if not c:
-        raise CliError("Čidlo klimatu je vypnuté nebo neběží modul utility (rpicore config utility climate).")
-    if as_json:
-        click.echo(json.dumps(c, indent=2, ensure_ascii=False))
-        return
-    if not c.get("ts"):
-        raise CliError("Čidlo neodpovídá: " + str(c.get("error") or "zatím žádné měření"))
-    tr = c.get("trend") or {}
-
-    def t(k, unit):
-        v = tr.get(k)
-        return _dim(f"  ({'+' if v > 0 else ''}{_num(v)} {unit} za h)") if v else ""
-    click.echo(f"  Teplota   {_num(c['temperature'])} °C{t('temperature', '°C')}"
-               + (_dim(f"   {_num(c.get('span_h'), 0)} h: {_num(c.get('temp_min'))} – {_num(c.get('temp_max'))} °C") if (c.get('span_h') or 0) >= 1 else ""))
-    click.echo(f"  Vlhkost   {_num(c.get('humidity'), 0)} %{t('humidity', '%')}")
-    click.echo(f"  Tlak      {_num(c.get('pressure'))} hPa{t('pressure', 'hPa')}"
-               + (f"   u moře {_num(c['pressure_sea'])} hPa" if c.get("pressure_sea") is not None else ""))
-    click.echo(_dim(f"  {c.get('model', '')} · před {int(time.time() - c['ts'])} s"))
-
-
 @cli.command("service")
 @click.argument("action", type=click.Choice(["status", "restart", "stop", "start"]), default="status", required=False)
 def service(action):
@@ -644,6 +595,18 @@ def run(ctx, script, args):
 
 
 # ── interaktivní shell ─────────────────────────────────────────────────────────
+
+def _next_words(words: list[str]) -> list[str]:
+    """What can follow these words: commands of a group, or the choices of the next argument."""
+    cmd: Any = cli
+    while words and isinstance(cmd, click.Group):
+        cmd, words = cmd.commands.get(Root.ALIASES.get(words[0], words[0]) if cmd is cli else words[0]), words[1:]
+    if isinstance(cmd, click.Group):
+        return sorted(n for n, sub in cmd.commands.items() if not sub.hidden)
+    args = [p for p in cmd.params if isinstance(p, click.Argument)] if cmd else []
+    at = args[len(words)].type if len(words) < len(args) else None
+    return list(at.choices) if isinstance(at, click.Choice) else []
+
 
 @cli.command("shell")
 @click.pass_context
@@ -684,10 +647,10 @@ def shell(ctx):
                     opts = [k for k, _ in _flatten(c.config(parts[1]))]
                 except CliError:
                     opts = []
-            elif n == 2 and parts[0] in ("feed", "camera", "media", "service"):
-                opts = [p for p in cli.commands[parts[0]].params[0].type.choices]
             elif n == 3 and parts[0] == "autostart":
                 opts = ["on", "off"]
+            else:
+                opts = _next_words(parts[:-1])
             hits = [o for o in opts if o.startswith(text)]
             return hits[state] + " " if state < len(hits) else None
 
@@ -800,3 +763,6 @@ def serve(ctx, no_web):
     except KeyboardInterrupt:
         click.echo("\n  Shutting down…")
         mgr.stop_all()
+
+
+from rpicore.cli import commands  # noqa: E402,F401  (the groups of commands register themselves in cli)

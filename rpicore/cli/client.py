@@ -134,7 +134,12 @@ class Client:
         body = {"module": module, "method": method, "args": list(args)}
         if kwargs:
             body["kwargs"] = kwargs
-        return self._ok(self.post("/api/call", body, timeout=timeout), f"{module}.{method}").get("result")
+        try:
+            return self._ok(self.post("/api/call", body, timeout=timeout), f"{module}.{method}").get("result")
+        except CliError as e:
+            if "není načtený" in str(e):
+                raise CliError(f"Modul {module} neběží, spustíš ho: rpicore start {module}") from None
+            raise
 
     def module_action(self, module: str, action: str) -> None:
         self._ok(self.post("/api/module", {"module": module, "action": action}, timeout=90), action)
@@ -143,8 +148,9 @@ class Client:
         r = self._ok(self.get("/api/module/methods?module=" + urllib.parse.quote(module)), "methods")
         return r.get("methods", [])
 
-    def config(self, module: str) -> dict:
-        return self.get("/api/config/" + urllib.parse.quote(module))
+    def config(self, module: str, full: bool = False) -> dict:
+        """*full* = with the defaults of a module that doesn't run."""
+        return self.get("/api/config/" + urllib.parse.quote(module) + ("?full=1" if full else ""))
 
     def set_config(self, module: str, values: dict) -> None:
         self._ok(self.post("/api/config/" + urllib.parse.quote(module), values), "Uložení")

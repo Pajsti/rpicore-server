@@ -12,7 +12,7 @@ Google Cast receiver ─────────┘
 - **Spotify Connect** makes the Pi appear as a speaker called *RPIcore* in the Spotify app.
 - **PipeWire** (as the desktop user) mixes everything and sends it to the default output.
 - The media module picks the output on start: a Bluetooth speaker when one is configured, otherwise
-  the USB DAC when `usb_dac.enabled` is on, otherwise the default card. *Hraje do:* in the player shows
+  the USB DAC when `usb_dac.enabled` is on, otherwise the default card. *Plays to* in the player shows
   the real output.
 
 ## Volume
@@ -31,12 +31,12 @@ Bluetooth speakers keep their own volume (`bluetooth.volume`), restored when the
 
 ## Spotify Connect engines
 
-Choose the engine in **Média › Nastavení přehrávání › Program pro Spotify Connect**. Switching restarts
+Choose the engine in **Media › Playback settings › Program for Spotify Connect**. Switching restarts
 only Spotify (about 5 s); in the Spotify app pick *RPIcore* again afterwards.
 
 | Engine | What it is | Notes |
 |---|---|---|
-| **librespot** (official) | open-source Spotify Connect client, installed by the raspotify package | Bitrate 96 / 160 / 320 kbps in *Datový tok (librespot)*. No crossfade or Mix transitions. |
+| **librespot** (official) | open-source Spotify Connect client, installed by the raspotify package | Bitrate 96 / 160 / 320 kbps in *Bitrate (librespot)*. No crossfade or Mix transitions. |
 | **Mix** (unofficial) | a librespot fork with Spotify Mix transitions (`extras/librespot-mix`) | Experimental. On a Pi Zero 2 W the time-stretching struggles: the first transition plays, later ones stutter. Transition mode: mixed playlists only / all / none. |
 | **Spotify Soloist** | Spotify's own headless client | Needs Premium and a personal API key. Quality is chosen in the Spotify app (up to Lossless). Recommended. |
 
@@ -44,9 +44,9 @@ only Spotify (about 5 s); in the Spotify app pick *RPIcore* again afterwards.
 
 1. On a computer, open developer.spotify.com › Dashboard › **Spotify Soloist API Key** (Premium
    account) and create a key.
-2. In the dashboard, under **Program pro Spotify Connect**, click **Stáhnout Soloist** (downloads the
-   current build onto the Pi) and paste the key into **Uložit klíč**.
-3. Select **Spotify Soloist** and click **Přepnout**.
+2. In the dashboard, under **Program for Spotify Connect**, click **Download Soloist** (downloads the
+   current build onto the Pi) and paste the key into **Save key**.
+3. Select **Spotify Soloist** and click **Switch**.
 4. In the Spotify app pick *RPIcore*.
 
 Things to know:
@@ -60,7 +60,7 @@ Things to know:
   shown in the dashboard, the apps and the watch. The cover comes from Spotify's image server
   (`https://i.scdn.co/…`).
 - **Remote control (Soloist only):** while Soloist plays, the dashboard, the phone app (screen, widget,
-  and the notification if *Zobrazovat i při Spotify Connect* is on) and the watch control it like the
+  and the notification if *Show during Spotify Connect too* is on) and the watch control it like the
   Spotify app: play/pause, previous/next, seek, shuffle, repeat (off → playlist → track) and the
   Spotify queue (read-only). Commands go through the same local WebSocket
   (`rpicore call media spotify_control next`, actions `play|pause|toggle|next|prev|seek <s>|shuffle
@@ -71,20 +71,20 @@ Things to know:
   *Spotify* is Soloist's own volume, the one the Spotify app's slider moves.
 - **Lossless on a Pi Zero 2 W**: lossless tracks are 25–40 MB and Soloist caches them on the SD card.
   On a slow card this stalls playback when changing songs. Use a fast A1/A2 card, or choose
-  *Velmi vysoká* (320 kbps) in the Spotify app.
+  *Very high* (320 kbps) in the Spotify app.
 
 ## The DAC disappeared
 
-Symptoms: no sound, *Hraje do:* names another device, or the dashboard says the DAC is missing.
+Symptoms: no sound, *Plays to* names another device, or the dashboard says the DAC is missing.
 
-**From the dashboard**: **Systém › USB / DAC** shows one of these states:
+**From the dashboard**: **System › USB / DAC** shows one of these states:
 
 | State | Meaning | What to do |
 |---|---|---|
-| *DAC je připojený a funguje* | everything is fine | nothing |
-| *chybí zvuková karta* | the DAC is on USB but its sound card is gone | click **Opravit** – reloads the driver and restarts the media module, no Pi restart |
-| *na USB není žádný DAC* | the Pi does not see the device at all | unplug the connector and push it back in firmly; if that does not help, restart the Pi |
-| *probíhá krmení* | a feeding is running | try again in a minute |
+| *The DAC is connected and working* | everything is fine | nothing |
+| *the sound card is missing* | the DAC is on USB but its sound card is gone | click **Repair** – reloads the driver and restarts the media module, no Pi restart |
+| *no DAC on USB* | the Pi does not see the device at all | unplug the connector and push it back in firmly; if that does not help, restart the Pi |
+| *feeding is running* | the repair waits for it | try again in a minute |
 
 **From SSH**: `reset_usb` (asks for sudo itself).
 
@@ -100,17 +100,17 @@ software reset brings it back. Plug the connector in with one firm push.
 
 ## Bluetooth speaker
 
-**Média › Nastavení přehrávání › Bluetooth**: scan, pair, connect, disconnect. With PipeWire the music
+**Media › Playback settings › Bluetooth**: scan, pair, connect, disconnect. With PipeWire the music
 goes to the speaker while it is connected and back to the DAC when it disconnects.
 
 ## Bluetooth receiver (phone → Pi)
 
 The Pi can also act as a Bluetooth speaker itself: a phone connects to it and plays through the USB DAC,
-next to Spotify Connect. **Média › Nastavení přehrávání › Bluetooth přijímač** (also in the app):
+next to Spotify Connect. **Media › Playback settings › Bluetooth receiver** (also in the app):
 
-1. Turn on *Telefon → RPIcore přes Bluetooth*. The name phones see is *Název pro telefony*
+1. Turn on *Phone → RPIcore over Bluetooth*. The name phones see is *Name shown to phones*
    (default `RPIcore`, set as the Bluetooth adapter's alias).
-2. Click *Spárovat nový telefon*: the Pi is visible and pairable for 3 minutes. Pick it in the
+2. Click *Pair a new phone*: the Pi is visible and pairable for 3 minutes. Pick it in the
    phone's Bluetooth settings and confirm the code. The phone is trusted and reconnects later by itself.
 3. Play anything on the phone. MPD pauses when the phone starts; the dashboard shows the phone's
    track (AVRCP) and the phone controls playback and volume.

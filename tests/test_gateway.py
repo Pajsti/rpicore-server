@@ -44,6 +44,7 @@ class GatewayTest(unittest.TestCase):
         cls.ui.log.disabled = True
         cls.config = dict(cls.ui._config)
         cls.orig = G._Gate._upstream
+        pi = mock.patch.object(W, "_pihole_installed", lambda: True); pi.start(); cls.addClassCleanup(pi.stop)
         G._Gate._upstream = lambda s: ("127.0.0.1", cls.up.server_port) if s.target == "portal" else cls.orig(s)
         cls.ui._config["gateway_port"] = cls.free_pair()
         cls.gates = G.start(cls.ui)
@@ -147,6 +148,38 @@ class GatewayTest(unittest.TestCase):
             for u in own(page):                                 # at home Pi-hole's web server serves them …
                 self.assertTrue(Path(d, u[1:]).is_file(), u); self.assertFalse(u.startswith("/admin/"), u)
             self.assertFalse(old.exists())                      # … but nothing of ours is in Pi-hole's own folder
+
+    def test_only_what_exists_is_on_the_start_page(self):
+        cookie = self.login()[1]
+        tiles = lambda html: set(re.findall(r'class="card (\w+)"', html))
+        gate = lambda: tiles(self.req(self.portal, "/", Cookie=cookie).text)
+        self.assertEqual(gate(), {"rc", "ph", "wl"})
+        cfg = self.ui._config; was = cfg["wled_url"]; self.addCleanup(cfg.update, wled_url=was)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(W, "_PORTAL_ROOT", Path(d)):
+            page = Path(d, "index.html"); start = lambda: self.ui.create_portal_page(overwrite=False)
+            home = lambda: tiles(page.read_text(encoding="utf-8"))
+            self.assertIsNone(self.ui._own_portal()); start()
+            self.assertEqual(home(), {"rc", "ph", "wl"}); self.assertIn(was, self.ui._own_portal())
+            stamp = page.stat().st_mtime_ns; start()
+            self.assertEqual(page.stat().st_mtime_ns, stamp)                       # nothing new = nothing written
+            with mock.patch.object(W, "_pihole_installed", lambda: False):
+                self.assertEqual(gate(), {"rc", "wl"}); start(); self.assertEqual(home(), {"rc", "wl"})
+                cfg["wled_url"] = ""; self.ui._on_config_change({"wled_url": ""})
+                self.assertEqual(home(), {"rc"}); self.assertEqual(gate(), {"rc"})
+            with mock.patch.object(self.ui, "_get_hostname", lambda: "192.168.7.9"): start()
+            with mock.patch.object(self.ui, "_get_hostname", lambda: "localhost"): start()          # started without a network
+            self.assertIn("192.168.7.9", page.read_text(encoding="utf-8"))
+            page.write_text("my own page"); start()
+            self.assertEqual(page.read_text(), "my own page"); self.assertIsNone(self.ui._own_portal())
+
+    def test_wled_address(self):
+        for given, stored in (("", ""), (None, ""), (" 192.168.1.60/ ", "http://192.168.1.60"), ("wled.local", "http://wled.local"),
+                              ("http://10.0.0.5:8080", "http://10.0.0.5:8080"), ("https://strip.lan/", "https://strip.lan")):
+            self.assertEqual(W._wled_address(given), stored)
+        for bad in ("ftp://1.2.3.4", "javascript:alert(1)", "http://", "http://a b", "http://x/path", "http://u:p@x", 'http://x"><b>',
+                    "http://x:99999", "http://x?a=1"):
+            self.assertRaises(ValueError, W._wled_address, bad)
+        with mock.patch.dict(self.ui._config, wled_url="nonsense://x"): self.assertEqual(self.ui.wled_url(), "")
 
     def test_home_is_not_asked(self):
         home = {"X-Forwarded-For": "100.70.1.2", "Host": HOST}

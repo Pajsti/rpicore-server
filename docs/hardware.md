@@ -9,7 +9,7 @@ in brackets.
 | Part | Connection | Configured in |
 |---|---|---|
 | Feeder relay | GPIO 17 [11], active-high | `modules.fishfeeder.relay_pin`, `relay_active_high` |
-| Push button | GPIO 26 [37] to GND (internal pull-up) | **Automatizace › pin switches** |
+| Push button | GPIO 26 [37] to GND (internal pull-up) | **Automation › Physical buttons** |
 | Fan | GPIO 3 [5] (switching the fan) | `config.txt`: `gpio-fan` overlay |
 | BME280 climate sensor | software I²C bus 3: SDA GPIO 23 [16], SCL GPIO 24 [18], 3.3 V, GND | `config.txt`: `i2c-gpio` overlay; `modules.utility.climate` |
 | USB DAC (Unitek Y-247A, C-Media) | the Pi's USB port | `modules.media.usb_dac` |
@@ -28,21 +28,21 @@ encode the pictures again, at the price of a higher CPU load (continuous recordi
 
 ### Feeder relay
 Each feeding sends N pulses to the relay (default 2 pulses of 500 ms, 15 s apart, then a 2 s pause).
-**Krmítko › Hardware › Test relé** closes the relay for 0.5 s.
+**Feeder › Hardware › Relay test** closes the relay for 0.5 s.
 
 ### Push button (GPIO 26)
 Configured as a pin switch with multi-press detection (400 ms window, 1 s hold):
 
 | Press | Action |
 |---|---|
-| single | `camera:toggle` – switch the camera between Pryč and Doma |
+| single | `camera:toggle` – switch the camera between Away and Home |
 | double | `module:fishfeeder:feed_now` – feed now |
 | triple | `camera:clip` – save a camera clip |
 | hold | `shell:sudo shutdown now` – shut the Pi down safely |
 
 ### Fan
 `dtoverlay=gpio-fan,gpiopin=3,temp=50000` lets the kernel switch the fan on above 50 °C and off when
-the Pi cools down. `rpifan on|off|status` (and the switch in **Systém**, the app and the watch)
+the Pi cools down. `rpifan on|off|status` (and the switch in **System**, the app and the watch)
 overrides it by hand; above 50 °C it returns to automatic mode.
 
 ### Climate sensor (BME280)

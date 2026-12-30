@@ -142,7 +142,8 @@ class _Gate(BaseHTTPRequestHandler):
 
     def _portal(self) -> str:
         host = W._hostname(self.headers.get("Host", ""))
-        html = W._portal_html(host, f"https://{host}:{_PUBLIC_PORT['rpicore']}/rpicore", "/admin/",
+        html = W._portal_html(host, f"https://{host}:{_PUBLIC_PORT['rpicore']}/rpicore",
+                              "/admin/" if W._pihole_installed() else "",
                               f"https://{host}:{_PUBLIC_PORT['wled']}/" if self._wled() else "")
         out = ('  <p style="text-align:center;margin-top:24px"><button type="button" style="font:inherit;font-size:14px;color:var(--muted);'
                'background:none;border:var(--bw) solid var(--line);border-radius:10px;padding:8px 18px;cursor:pointer" '
@@ -160,7 +161,7 @@ class _Gate(BaseHTTPRequestHandler):
 
     def _wled(self) -> tuple[str, int] | None:
         try:
-            u = urlparse(str(self.webui._config.get("wled_url") or ""))
+            u = urlparse(self.webui.wled_url())
             return (u.hostname, u.port or 80) if u.scheme == "http" and u.hostname else None
         except ValueError:
             return None

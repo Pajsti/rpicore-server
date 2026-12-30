@@ -12,10 +12,11 @@ import importlib
 import inspect
 import logging
 import pkgutil
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from rpicore.modules.base import BaseModule, ModuleStatus
+from rpicore.modules.base import BaseModule, ModuleStatus, deep_merge
 
 if TYPE_CHECKING:
     from rpicore.core.config import ConfigLoader
@@ -268,6 +269,13 @@ class ModuleManager:
         self._config.save_user()
 
     # ── config ─────────────────────────────────────────────────────────────────
+
+    def full_config(self, name: str) -> dict:
+        """The settings of a module that isn't loaded, with its own defaults."""
+        cfg = self._config.get_module_config(name) or {}
+        cls = _discover_module_class(name)
+        defaults = getattr(sys.modules.get(cls.__module__), "DEFAULTS", {}) if cls else {}
+        return deep_merge(defaults, cfg)
 
     def check_config(self, name: str, changed: dict) -> None:
         """Raise ValueError when the module couldn't work with these settings ({"dotted.key": value})."""

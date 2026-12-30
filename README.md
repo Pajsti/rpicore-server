@@ -4,7 +4,7 @@
 > Pi-hole portal, VPN, GPIO automation. One code base, two performance profiles.
 >
 > The dashboard, login and start page are available in **Czech and English**: switch with the CZ/EN button
-> (the default follows your browser's language). The installer is in Czech; the
+> (the default follows your browser's language). The installer and the command line are in Czech; the
 > [documentation](docs/README.md) is in English and explains every screen. Phone and watch apps: [rpicore-app](https://github.com/Pajsti/rpicore-app).
 
 ---
@@ -78,7 +78,7 @@ rpicore/
     │   ├── eventbus.py         ← pub/sub event bus
     │   ├── config.py           ← layered YAML config
     │   └── logger.py           ← coloured log + file rotate
-    ├── cli/parser.py           ← Click CLI commands
+    ├── cli/                    ← command line: parser.py (basics), commands.py (parts), configure.py (settings menu)
     └── modules/
         ├── base.py             ← BaseModule ABC
         ├── webui/              ← Web dashboard (port 8888) + portal on port 80
@@ -113,32 +113,42 @@ hostname -I
 
 ## Web Dashboard
 
-Open `http://<pi-ip>:8888/rpicore`. The full page-by-page guide is in
-[docs/user-guide.md](docs/user-guide.md).
+![RPIcore dashboard: overview](docs/images/overview.webp)
 
-The dashboard is mobile-first: on phones the menu slides in from the left and the most used pages sit
-in a bottom bar; it can be installed as an app. The *Grafit* colour scheme follows the system's light
-or dark mode. Green means running or in order, red only an error.
+Open `http://<pi-ip>:8888/rpicore`. The [dashboard guide](docs/user-guide.md) explains every page with pictures.
+It works on a phone too and can be installed as an app. Pictures show made-up data.
 
 | Page | What you can do |
 |---|---|
-| **Přehled** | CPU / temperature / RAM / disk, room climate (values or graphs of 6 h, 24 h or any part of the stored history), feeder, camera, now playing |
-| **Krmítko** | feed now, daily or N-day feeding plan, pulse timing, relay test, history, log |
-| **Kamera** | live view, Pryč/Doma mode, motion clips, microphone and intercom, date and time in the picture, focus / exposure / brightness, recordings |
-| **Média** | player with covers (also for Spotify), queue, radio, library, outputs, Spotify Connect engine, Bluetooth receiver (phone → Pi) |
-| **Automatizace** | GPIO, IF → THEN rules, physical buttons with multi-press |
-| **Síť / Úložiště / Tunel** | Pi-hole and WireGuard, Samba shares and users, USB disks, Cloudflare Tunnel |
-| **Monitor / Vývoj / Logy / Terminál** | history, scripts, live log, shell |
-| **Systém** | theme, info, restart / power off, password, portal, fan, Tailscale switches, USB / DAC repair |
-| **Přístup** | per-device access with chosen permissions |
+| **Overview** | load of the Pi, room climate (values or graphs of any part of the stored history), feeder, camera, now playing |
+| **Feeder** | feed now, daily or N-day feeding plan, pulse timing, relay test, history |
+| **Camera** | live view, Away/Home mode, motion clips with detection zones, microphone and intercom, focus / exposure, recordings |
+| **Media** | player with covers, queue, radio, library, sound outputs, Spotify Connect, Bluetooth receiver (phone → Pi) |
+| **Smart home** | Home Assistant, sensors, MQTT, rules on values |
+| **Automation** | rules with several conditions and actions, physical buttons with multi-press, GPIO |
+| **Google Cast** | send video, music or radio to TVs and speakers |
+| **Network / Storage / Tunnel** | Pi-hole, WireGuard, hotspot, Wake-on-LAN, Samba, USB disks, Cloudflare Tunnel |
+| **Monitor / Development / Logs / Terminal** | load limits, planned jobs, scripts, live log, shell |
+| **System** | theme, restart / power off, passwords, start page, fan, Tailscale, USB sound card repair |
+| **Access** | roles (Viewer, Editor, Admin) you can adjust for every module |
 
-The start page on port 80 links to RPIcore, Pi-hole and WLED.
+<img src="docs/images/camera-live.webp" width="49%" alt="Camera"> <img src="docs/images/rules.webp" width="49%" alt="Automation rules">
+
+### Start page
+
+`http://<pi-ip>/` links to what the Pi offers. Pi-hole appears only when it is installed and WLED only when you set its
+address (**System › Start page**, in the app, or `rpicore portal wled 192.168.1.60`). The page is served by Pi-hole's web server; without Pi-hole any
+web server with `/var/www/html` will do, such as `lighttpd`.
+
+![Start page](docs/images/start-page.webp)
 
 ## Documentation
 
 | Guide | |
 |---|---|
-| [Web dashboard guide](docs/user-guide.md) | every page and the start page |
+| [Getting started](docs/getting-started.md) | from an empty SD card, step by step |
+| [Web dashboard guide](docs/user-guide.md) | every page and the start page, with pictures |
+| [Command line guide](docs/cli.md) | every `rpicore` command and the interactive settings |
 | [Audio and Spotify](docs/audio-spotify.md) | outputs, volume, librespot / Mix / Soloist, DAC recovery |
 | [Hardware and wiring](docs/hardware.md) | GPIO, sensor, fan, DAC, `config.txt`, SD cards |
 | [HTTP API](docs/api.md) | authentication, permissions, endpoints, examples |
@@ -150,29 +160,28 @@ Phone and watch apps: [rpicore-app](https://github.com/Pajsti/rpicore-app).
 
 ## CLI Reference
 
+Every function of the dashboard has a command. The [command line guide](docs/cli.md) lists them all.
+
 ```bash
-rpicore serve              # start daemon + web dashboard  ← main command
-rpicore serve --no-web     # without web UI
-rpicore monitor            # live terminal stats (Ctrl+C to exit)
-rpicore status             # all module statuses
-rpicore list               # all available modules
-rpicore logs -f            # tail logs live
+rpicore                      # overview
+rpicore config               # settings of all modules in a menu: arrows, Enter, type to search
+rpicore start|stop|restart|enable|disable <module>
+rpicore logs -f              # live log
+rpicore shell                # interactive mode, Tab completes
 
-# Module control
-rpicore enable  <module>   # load + start + auto_start=true
-rpicore disable <module>   # stop + auto_start=false
-rpicore start   <module>
-rpicore stop    <module>
-rpicore restart <module>
-
-# Config
-rpicore config <module>             # show all config
-rpicore config <module> <key>       # show one key
-rpicore config <module> <key> <v>   # set value
-
-# Interactive shell
-rpicore shell
+rpicore feed now             # feeder
+rpicore camera snapshot      # camera: home / away, clips, recordings
+rpicore media vol 40         # music: library, queue, radio, Bluetooth, Spotify
+rpicore climate history      # stored temperature, humidity and pressure
+rpicore rule add "Clip at night" --if event:camera.motion --if between:22:00-06:00 --then camera:clip
+rpicore storage disks        # disks, shared folders, Samba users
+rpicore network pihole       # Pi-hole, VPN, Wake-on-LAN
+rpicore access               # devices and their roles
+rpicore portal wled 192.168.1.60     # LED strip on the start page
 ```
+
+`rpicore <command> -h` explains any of them. For scripts, `rpicore config <module> <key> <value>` sets one value without
+the menu, `--json` prints data for other programs and `-y` skips the questions.
 
 ---
 
@@ -221,20 +230,16 @@ rpicore config network dns.blacklist '["ads.example.com"]'
 rpicore enable media
 
 # Bluetooth speaker
-rpicore shell
-» media bt scan
-» media bt pair AA:BB:CC:DD:EE:FF
+rpicore media bt scan
+rpicore media bt pair AA:BB:CC:DD:EE:FF
 
-# USB DAC
-» config media usb_dac.enabled true
-» config media usb_dac.card "DAC"
-» restart media
+# USB DAC: turn it on and choose the card in the menu
+rpicore config media
+rpicore restart media
 
-# Radio
-» media radio play "Radio Paradise"
-
-# Volume
-» media volume 70
+# Radio and volume
+rpicore media radio play "Radio Paradise"
+rpicore media vol 70
 ```
 
 ### camera (auto-start: OFF)
@@ -246,20 +251,16 @@ rpicore enable camera
 ### storage (auto-start: OFF)
 ```bash
 rpicore enable storage
-rpicore shell
-» config storage smb.enabled true
-» storage share add media /mnt/rpicore/media
-» storage user add myuser mypassword
-» restart storage
+rpicore config storage smb.enabled true
+rpicore storage user add anna                       # asks for the password
+rpicore storage share add media /mnt/rpicore/media -u anna
 # Connect from Windows: \\<pi-ip>\media
 ```
 
 ### tunnel (auto-start: OFF)
 ```bash
 # Quick tunnel — no account needed
-rpicore enable tunnel
-rpicore shell
-» tunnel quick 8888
+rpicore tunnel quick 8888
 # → https://random.trycloudflare.com
 
 # Cloudflare Tunnel with No-IP CNAME:

@@ -137,13 +137,13 @@ What worked when moving a Pi Zero 2 W to a faster card:
 | Symptom | Check / fix |
 |---|---|
 | Dashboard does not load, music still plays | `systemctl status rpicore`; open file handles (above); `journalctl -u rpicore -n 50` |
-| "Server neodpovídá" in the dashboard | the Pi is down or the service restarting; wait 15 s, then check SSH |
-| Climate shows *čidlo neodpovídá* | wiring of the BME280 (power, GND); `sudo i2cdetect -y -r 3 0x76 0x77` |
-| No sound from the DAC | **Systém › USB / DAC**, or `reset_usb` – see [audio](audio-spotify.md) |
+| "The server isn't responding" in the dashboard | the Pi is down or the service restarting; wait 15 s, then check SSH |
+| Climate shows *the sensor isn't responding* | wiring of the BME280 (power, GND); `sudo i2cdetect -y -r 3 0x76 0x77` |
+| No sound from the DAC | **System › USB / DAC**, or `reset_usb` – see [audio](audio-spotify.md) |
 | Sound too quiet after a restart | move the volume slider once; RPIcore re-applies the DAC level during the first minute |
-| Spotify device missing | **Média › Program pro Spotify Connect** – is the engine running? Soloist build expired? |
+| Spotify device missing | **Media › Program for Spotify Connect** – is the engine running? Soloist build expired? |
 | Spotify stutters | SD card speed, swap settings, CPU quota (see above) |
-| Camera has no picture | camera mode *Doma* means no picture by design; check the USB webcam with `ls /dev/video*` |
+| Camera has no picture | camera mode *Home* means no picture by design; check the USB webcam with `ls /dev/video*` |
 | Pi-hole not used by devices | the router must hand out the Pi as DNS; devices pick it up when they reconnect; a fixed DNS on a PC bypasses it |
 | SSH warns that the host key changed | after a reinstall – restore the old host keys, or remove the old entry from `known_hosts` |
 
@@ -153,14 +153,14 @@ What worked when moving a Pi Zero 2 W to a faster card:
   (`webui.gateway: true`, then restart RPIcore) it also publishes the start page with Pi-hole
   (`https://<name>.<tailnet>.ts.net`) and, when `webui.wled_url` is set, WLED (port 10000).
 - The gateway asks for a password before it shows the start page, Pi-hole or WLED. It is the RPIcore password until
-  you set a separate one (**Systém › Zabezpečení › Které heslo**: *Vstup z internetu*). RPIcore asks for its own
+  you set a separate one (**System › Security › Which password**: *Access from the internet*). RPIcore asks for its own
   login again, and Pi-hole keeps its own password. WLED has none, so the gateway is its only protection.
   RPIcore forwards WLED from the home network; nothing on the controller has to be changed.
 - Devices on the LAN and Tailscale never see the gateway login. Pi-hole and WLED are never published directly.
 - The internet always needs the password. Admin devices skip the login only from a LAN or Tailscale
   address, never from a public or loopback one, whatever role the address has in the access list.
-- A login from an unknown address gets only the permissions of the *Výchozí* role. Give the address another role on
-  the *Přístup* page for more.
+- A login from an unknown address gets only the permissions of the *Default* role. Give the address another role on
+  the *Access* page for more.
 - Under your own local domain, add it to `webui.trusted_domains` (e.g. `["home.example"]`), otherwise admin
   devices are asked for the password there (protection against DNS rebinding).
 - A damaged access list (`ip_acl.json`, e.g. after a power cut) is replaced by the copy from the last change of the
@@ -174,7 +174,7 @@ What worked when moving a Pi Zero 2 W to a faster card:
 
 ## Stopping and the camera watchdog
 
-- **Systém › Zastavit RPIcore** ends the service with an error code on purpose: systemd then starts it again after
+- **System › Stop RPIcore** ends the service with an error code on purpose: systemd then starts it again after
   10 s. `sudo systemctl stop rpicore` stops it for good.
 - `systemctl stop|restart rpicore` stops the modules in order. If one hangs, the service exits by itself after
   25 s and the log shows where each thread was (`journalctl -u rpicore`, "Shutdown is stuck").

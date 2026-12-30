@@ -8,7 +8,7 @@ responses are JSON; responses carry `"ok": true|false` and, on failure, `"error"
 | Method | How |
 |---|---|
 | Session cookie | `POST /api/login` with `{"password": "…", "remember": true}` sets the `rpicore_sess` cookie (30 days with `remember`, otherwise for the browser session). `POST /api/logout` ends it. Failed logins are rate-limited. |
-| Access list (ACL) | In ACL mode a device has the permissions of its role, looked up by its IP address; an *Admin* on the LAN or Tailscale needs no password. Managed on the **Přístup** page / `/api/acl*`. |
+| Access list (ACL) | In ACL mode a device has the permissions of its role, looked up by its IP address; an *Admin* on the LAN or Tailscale needs no password. Managed on the **Access** page / `/api/acl*`. |
 | Local CLI token | On the Pi, the service writes a token to `/run/rpicore/cli.json` (readable by root and the service group). Send it as the `X-RPIcore-CLI` header; it has every permission. The `rpicore` command uses this. |
 
 Without a valid session, API calls answer `401 {"ok": false, "error": "unauthorized"}`; a missing
@@ -21,7 +21,7 @@ permission answers `403` with `"perm"` naming it.
 | `read` | see modules, their state, history and settings (passwords and keys stay hidden) |
 | `config` | change settings, automation rules and saved Wake-on-LAN devices |
 | `modules` | control modules: start and stop them, play music, pause Pi-hole, wake a device, … |
-| `view_stream`, `talk`, `recording`, `snapshot`, `motion` | camera: picture and sound, intercom, recording and clips, snapshots, *Doma / Pryč* |
+| `view_stream`, `talk`, `recording`, `snapshot`, `motion` | camera: picture and sound, intercom, recording and clips, snapshots, *Home / Away* |
 | `files_view`, `files` | view and download recordings and snapshots; delete them |
 | `feeder`, `cast` | feeding and the feeding plan; Google Cast |
 | `logs` | logs |
@@ -46,7 +46,7 @@ actions that its author may do by hand.
 | `default` | none, only the overview; for devices nobody has given a role |
 | `custom` | a list of the device's own |
 
-Until the first device gets the *Admin* role, everybody who signs in has all permissions. In the mode *Jen heslo*
+Until the first device gets the *Admin* role, everybody who signs in has all permissions. In the mode *Password only*
 (`login_only`) it is always so.
 
 ## Public endpoints (no sign-in)
@@ -61,7 +61,7 @@ Until the first device gets the *Admin* role, everybody who signs in has all per
 
 | Path | Description |
 |---|---|
-| `GET /api/status` | host info, system stats, module states, media now-playing, feeder and camera summary – what the overview polls. Times in the API are the server's local time; `host.tz` and `host.utc_offset` (seconds) say which zone that is. `camera.problem` says why there is no picture, `null` = all right |
+| `GET /api/status` | host info, system stats, module states, media now-playing, feeder and camera summary – what the overview polls. Times in the API are the server's local time; `host.tz` and `host.utc_offset` (seconds) say which zone that is. `camera.problem` says why there is no picture, `null` = all right. `wled_url` is the address of the LED strip (empty = none), `pihole` says if Pi-hole is installed, `portal` says if RPIcore's own start page is in place |
 | `GET /api/events/stream` | Server-Sent Events: feeding, motion, module and media events. Resume with `Last-Event-ID` or `?since=` (numbers keep growing over restarts); filter with `?types=a,b` |
 | `GET /api/logs`, `GET /api/logs/stream` | recent log lines, live log stream (`logs`) |
 
@@ -101,7 +101,7 @@ editor can offer: `{"conditions": [{"group", "cmd", "name", …}], "actions": [�
 | Path | Body | Permission |
 |---|---|---|
 | `POST /api/module` | `{"module": "camera", "action": "start\|stop\|restart\|enable\|disable\|autostart_on\|autostart_off"}` | `modules` |
-| `GET/POST /api/config/<module>` | read (`read`) / merge settings (`{"motion.sensitivity": 40}` style keys; motion zones: `{"motion.zones": [{"mode": "watch\|ignore", "points": [[x, y], …]}]}`, x/y 0–1). When one value can't work (a number out of its limits, a port the dashboard uses, …), it answers with an `error` and stores nothing | `config` |
+| `GET/POST /api/config/<module>` | read (`read`) / merge settings (`{"motion.sensitivity": 40}` style keys; motion zones: `{"motion.zones": [{"mode": "watch\|ignore", "points": [[x, y], …]}]}`, x/y 0–1). When one value can't work (a number out of its limits, a port the dashboard uses, …), it answers with an `error` and stores nothing. A module that never ran returns only what is stored; `?full=1` adds the defaults | `config` |
 | `POST /api/server` | `{"action": "restart\|shutdown"}` – restart or stop RPIcore | `system` |
 | `POST /api/password` | `{"old","new","target"}`: change the password; `target` is `rpicore` (default) or `gateway` (empty `new` = the same as RPIcore). `old` is always the RPIcore password | `admin` |
 | `POST /api/portal/update` | rewrite the start page on port 80 | `config` |

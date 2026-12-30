@@ -784,9 +784,9 @@ function buildNav(){
       h+=`<div class="nav-it${id===page?' active':''}" data-p="${id}" onclick="go('${id}')">${icon(ic||m.i)}<span>${esc(t||m.t)}</span>${dot}</div>`;
     }
   }
-  // link back to the portal on port 80 (served by Pi-hole) on the same address
-  // (over https only the gateway shows it, see gateway.py)
-  h+=`<div class="nav-sec">Server</div><a class="nav-it" href="${S.gateway&&location.protocol==='https:'?'https':'http'}://${esc(location.hostname)}/">${icon('grid')}<span>Rozcestník</span>${icon('ext','nav-ext')}</a>`;
+  // the start page: a web server on port 80 (Pi-hole's) has it, over https the gateway (gateway.py)
+  const gw=S.gateway&&location.protocol==='https:';
+  if(gw||S.portal)h+=`<div class="nav-sec">Server</div><a class="nav-it" href="${gw?'https':'http'}://${esc(location.hostname)}/">${icon('grid')}<span>Rozcestník</span>${icon('ext','nav-ext')}</a>`;
   $('#nav').innerHTML=h;
   $('#bnav').innerHTML=BNAV.filter(([id])=>seen(id)).map(([id,t,ic])=>`<button data-p="${id}" class="${id===page?'active':''}" onclick="${id==='__menu'?'navOpen()':`go('${id}')`}">${icon(ic)}<span>${t}</span></button>`).join('');
 }
@@ -865,8 +865,8 @@ async function refreshStatus(){
   const firstLoad=!S.loaded;
   Object.assign(S,{modules:d.modules||{},available:d.available||[],stats:d.stats||{},advice:d.advice||{},config_broken:d.config_broken||'',
     host:d.host||{},perms:d.perms||[],feeder:d.feeder||null,media:d.media||null,autostart:d.autostart||{},
-    client_ip:d.client_ip||'',gateway:!!d.gateway,climate:d.climate||null,camera:d.camera||null,profile:d.profile||'lite',ui:d.ui||{},loaded:true});
-  const rights=S.perms.join();
+    client_ip:d.client_ip||'',gateway:!!d.gateway,climate:d.climate||null,camera:d.camera||null,profile:d.profile||'lite',ui:d.ui||{},wled_url:d.wled_url||'',pihole:!!d.pihole,portal:!!d.portal,loaded:true});
+  const rights=S.perms.join()+S.portal;
   if(firstLoad||rights!==_navRights){_navRights=rights;buildNav();navShow();}else updateNav();
   if(uiMs('status_ms',4000)!==_statusMs)startPolling();
   $('#sb-host').textContent=S.host.hostname||'—';
@@ -2794,7 +2794,11 @@ PAGES.system=async el=>{
   <div class="grid">
     ${hasPerm('admin')?card('Zabezpečení','lock',`${gate?`<div class="fg">${fld('Které heslo',sel('pw-which',[['rpicore','RPIcore'],['gateway','Vstup z internetu']],'rpicore').replace('<select ','<select onchange="pwWhich()" '))}</div>
       <div id="pw-gate" class="note small" style="display:none;margin:8px 0"><span>Otevírá rozcestník, Pi-hole a WLED z internetu.</span> <span>${own?'Teď má vlastní heslo.':'Teď je stejné jako heslo RPIcore.'}</span></div>`:''}<div class="fg">${fld(gate?'Současné heslo RPIcore':'Současné heslo',inp('pw-old','','type="password" autocomplete="current-password"'))}${fld('Nové heslo',inp('pw-new','','type="password" autocomplete="new-password"'))}${fld('Nové heslo znovu',inp('pw-new2','','type="password" autocomplete="new-password"'))}</div>
-      <div class="btns"><button class="btn pri" onclick="changePw(this)">Změnit heslo</button>${gate&&own?`<button class="btn" id="pw-same" style="display:none" onclick="changePw(this,true)">Stejné jako RPIcore</button>`:''}<button class="btn" onclick="portalUpdate(this)">${icon('globe')}Přegenerovat portál</button></div>`):''}
+      <div class="btns"><button class="btn pri" onclick="changePw(this)">Změnit heslo</button>${gate&&own?`<button class="btn" id="pw-same" style="display:none" onclick="changePw(this,true)">Stejné jako RPIcore</button>`:''}</div>`):''}
+    ${hasPerm('admin')?card('Rozcestník','grid',`<div class="note small">${S.portal?'Úvodní stránka na portu 80. Ukazuje jen to, co je nainstalované nebo nastavené.':S.gateway?'Úvodní stránka pro internet. Ukazuje jen to, co je nainstalované nebo nastavené.':'Úvodní stránka teď není vidět, na portu 80 žádnou nemáš. Vytvoří se, když na Pi běží webový server, třeba ten od Pi-hole.'}</div>
+      <div class="fg" style="margin-top:8px">${fld('Adresa WLED',inp('wled-url',S.wled_url||'','placeholder="http://192.168.1.60" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"'),'Prázdné = bez WLED. Použije ji i aplikace.')}</div>
+      <dl class="kv"><dt>Pi-hole</dt><dd>${S.pihole?'nainstalovaný':'není nainstalovaný, proto na rozcestníku chybí'}</dd></dl>
+      <div class="btns"><button class="btn pri" onclick="wledSave(this)">Uložit</button><button class="btn" onclick="portalUpdate(this)">${icon('globe')}Vytvořit stránku znovu</button></div>`):''}
     ${hasPerm('system')?card('Ventilátor (rpifan)','wind',`<div class="note small">Volá jen <code>rpifan on/off</code>. Nad 50 °C se rpifan sám vrátí do automatiky.</div>
       <div class="tg"><div class="tg-t"><b>Ventilátor</b><span id="fan-status" class="mono">…</span></div><label class="switch"><input type="checkbox" id="fan-sw" onchange="setFan(this)"><span></span></label></div>`):''}
     ${hasPerm('system')?card('Tailscale (mytail)','shield',`<div class="note small">Volá <code>mytail</code> na RPi. Stav: <span id="mt-status" class="mono">…</span></div>
@@ -2854,6 +2858,10 @@ async function changePw(btn,same){
   const r=await busy(btn,()=>API.post('/api/password',{old:val('pw-old'),new:n,target:g?'gateway':'rpicore'}));
   if(r.ok&&g){toast('Heslo změněno');render();}
   else if(r.ok){done(btn,'Změněno');['pw-old','pw-new','pw-new2'].forEach(i=>$('#'+i).value='');}else toast(r.error||'Chyba','err');
+}
+async function wledSave(btn){
+  if(!await saveCfg('webui',{wled_url:val('wled-url').trim()},btn))return;
+  await refreshStatus();const i=$('#wled-url');if(i)i.value=S.wled_url;
 }
 async function portalUpdate(btn){const r=await busy(btn,()=>API.post('/api/portal/update'));r.ok&&r.path?toast('Portál zapsán: '+r.path):toast('Portál nejde zapsat (chybí /var/www/html?)','err');}
 

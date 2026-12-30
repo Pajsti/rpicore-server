@@ -105,24 +105,23 @@ On any device in the same network open:
 http://<pi-ip>:8888/rpicore
 ```
 
-Sign in with the default password **`rpicore`**, then change it right away: **Systém ›
-Zabezpečení** (*Současné heslo* = current, *Nové heslo* = new, then *Změnit heslo*).
+Sign in with the default password **`rpicore`**, then change it right away: **System › Security**.
 
 ## 7. Turn on what you use
 
-Most modules are off by default. Open each one in the menu and press **Spustit** (start) and
+Most modules are off by default. Open each one in the menu and press **Start** and
 **Autostart** so it starts at boot:
 
 | Menu item | Module | Typical first steps |
 |---|---|---|
-| Krmítko | fish feeder | set the relay pin under *Hardware*, try *Test relé*, set a plan under *Plán krmení* |
-| Kamera | camera | plug in the webcam, start the module, check *Živý obraz* |
-| Média | music | start the module; under *Nastavení přehrávání* enable the USB DAC or pair a Bluetooth speaker |
-| Síť | Pi-hole, VPN | only if you installed them |
-| Úložiště | Samba file sharing | enable Samba, add a share and a Samba user |
-| Automatizace | GPIO, rules, buttons | add a physical button or an IF → THEN rule |
+| Feeder | fish feeder | set the relay pin under *Hardware*, try *Relay test*, set a plan under *Feeding plan* |
+| Camera | camera | plug in the webcam, start the module, check *Live view* |
+| Media | music | start the module; under *Playback settings* enable the USB DAC or pair a Bluetooth speaker |
+| Network | Pi-hole, VPN | only if you installed them |
+| Storage | Samba file sharing | enable Samba, add a share and a Samba user |
+| Automation | GPIO, rules, buttons | add a physical button or an IF → THEN rule |
 
-The *Přehled* (overview) page always shows CPU, temperature, memory and disk.
+The *Overview* page always shows CPU, temperature, memory and disk.
 
 ## 8. Optional hardware
 
@@ -135,7 +134,7 @@ dtoverlay=i2c-gpio,bus=3,i2c_gpio_sda=23,i2c_gpio_scl=24,i2c_gpio_delay_us=2  # 
 ```
 
 For the BME280 also run `echo i2c-dev | sudo tee /etc/modules-load.d/i2c-dev.conf`, then enable the
-sensor in the *Přehled* climate card or with:
+sensor in the *Overview* climate card or with:
 
 ```bash
 rpicore config utility climate.enabled true
@@ -145,9 +144,9 @@ rpicore config utility climate.altitude_m 250     # your altitude in metres
 ## 9. Spotify
 
 See [audio-spotify.md](audio-spotify.md). Short version for Spotify Soloist: create an API key at
-developer.spotify.com (Dashboard › *Spotify Soloist API Key*), then in **Média › Nastavení přehrávání
-› Program pro Spotify Connect** click *Stáhnout Soloist*, paste the key (*Uložit klíč*), select
-*Spotify Soloist* and *Přepnout*. In the Spotify app pick the device *RPIcore*.
+developer.spotify.com (Dashboard › *Spotify Soloist API Key*), then in **Media › Playback settings › Program for Spotify
+Connect** click *Download Soloist*, paste the key (*Save key*), select
+*Spotify Soloist* and *Switch*. In the Spotify app pick the device *RPIcore*.
 
 ## 10. Phone and watch
 
@@ -159,7 +158,7 @@ The Android and Wear OS apps are in the
 
 - **Tailscale** (easiest, private): install it as in [operations.md](operations.md#install), run
   `sudo tailscale up`, and install Tailscale on your phone. The dashboard is then at
-  `http://<tailscale-ip>:8888`. The *Tailscale (mytail)* card in *Systém* switches LAN access, exit
+  `http://<tailscale-ip>:8888`. The *Tailscale (mytail)* card in *System* switches LAN access, exit
   node and Funnel.
 - **Cloudflare Tunnel**: see [tunnel-no-router.md](tunnel-no-router.md).
 
@@ -167,5 +166,6 @@ Do not forward port 8888 on your router to the internet.
 
 ## Next
 
-- [Web dashboard guide](user-guide.md) – every page explained.
+- [Web dashboard guide](user-guide.md) – every page explained, with pictures.
+- [Command line guide](cli.md) – the same from the terminal.
 - [Operations](operations.md) – updates, backups, troubleshooting.

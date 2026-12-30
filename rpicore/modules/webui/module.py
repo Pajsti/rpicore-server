@@ -9,7 +9,7 @@ WebUI Module v3.0
 - All API/page routes protected by auth middleware + per-IP permissions
 """
 from __future__ import annotations
-import hashlib, hmac, html as _html, ipaddress, json, logging, os, re, queue, secrets, signal, socket, stat, threading, time, subprocess, mimetypes
+import hashlib, hmac, html as _html, ipaddress, json, logging, os, re, queue, secrets, shutil, signal, socket, stat, threading, time, subprocess, mimetypes
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
@@ -490,13 +490,37 @@ body{{background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;mi
 </html>"""
 
 
+def _pihole_installed() -> bool:
+    return any(shutil.which(x) for x in ("pihole-FTL", "pihole"))
+
+
+def _wled_address(text) -> str:
+    """What somebody typed as the address of WLED: "192.168.1.60" → "http://192.168.1.60", "" = no WLED."""
+    url = str(text or "").strip()
+    if not url:
+        return ""
+    if "://" not in url:
+        url = "http://" + url
+    try:
+        u = urlparse(url)
+        ok = (u.scheme in ("http", "https") and re.fullmatch(r"[A-Za-z0-9._-]+|[0-9A-Fa-f:.]+", u.hostname or "")
+              and u.port != 0 and u.path in ("", "/") and not (u.username or u.query or u.fragment))
+    except ValueError:
+        ok = False
+    if not ok:
+        raise ValueError("Adresu WLED zadej jako IP adresu nebo název, třeba http://192.168.1.60")
+    return f"{u.scheme}://{u.netloc}"
+
+
 def _portal_html(hostname: str, rpicore_url: str, pihole_url: str, wled_url: str) -> str:
-    """The start page. The <!--I18N--> mark is left for the caller: Pi-hole's CSP needs a file, others don't."""
+    """The start page, an empty address = no tile.
+    The <!--I18N--> mark is left for the caller: Pi-hole's CSP needs a file, others don't."""
     q = lambda s: _html.escape(s, quote=True)
     html = _PORTAL_HTML_TEMPLATE.format(hostname=q(hostname), rpicore_url=q(rpicore_url), pihole_url=q(pihole_url),
                                         icon_links=_PORTAL_ICON_LINKS, wled_url=q(wled_url or "#"))
-    if not wled_url:
-        html = re.sub(r'\s*<a class="card wl".*?</a>', "", html, flags=re.S)
+    for tile, url in (("ph", pihole_url), ("wl", wled_url)):
+        if not url:
+            html = re.sub(rf'\s*<a class="card {tile}".*?</a>', "", html, flags=re.S)
     return html.replace("<!--LANG_CSS-->", _LANG_BTN_CSS).replace("<!--LANG_BTN-->", _LANG_BTN)
 
 
@@ -757,7 +781,7 @@ class _H(BaseHTTPRequestHandler):
         if p.startswith("/api/config/"):
             name = p.split("/")[-1]
             if not self._require_perm("admin" if name == "webui" else f"read:{name}"): return
-            return self._json(self.webui._api_get_config(name))
+            return self._json(self.webui._api_get_config(name, full=qs.get("full", [""])[0] == "1"))
         if p == "/api/files":
             if not self._require_perm("files_view"): return
             return self._json(self.webui._api_list_files(qs.get("folder", [""])[0]))
@@ -1188,6 +1212,7 @@ class WebuiModule(BaseModule):
 
     def __init__(self, config, event_bus):
         merged = {**DEFAULTS, **config}
+        self._portal_lock = threading.Lock()
         self._plain_pw = ""           # the hash of a plain password is a new one at every start
         if not merged.get("password_hash"):
             self._plain_pw = merged.get("password") or "rpicore"
@@ -1502,7 +1527,9 @@ class WebuiModule(BaseModule):
                "stats": stats, "advice": advice, "host": self._host_info(),
                "profile": mgr._config.get("core", "profile", default="lite"),
                "ui": mgr._config.get("ui", default={}) or {},
-               "gateway": bool(self._config.get("gateway"))}
+               "gateway": bool(self._config.get("gateway")),
+               "wled_url": self.wled_url(),
+               "pihole": _pihole_installed(), "portal": self._own_portal() is not None}
         broken = getattr(mgr._config, "broken", "")
         if broken and (perms is None or rights.allows(perms, "config")):
             out["config_broken"] = broken
@@ -1618,10 +1645,13 @@ class WebuiModule(BaseModule):
         except Exception as e:
             return {"lines": [], "error": why(e)}
 
-    def _api_get_config(self, module):
+    def _api_get_config(self, module, full: bool = False):
+        """*full* = also the defaults of a module that isn't loaded, the CLI offers them for editing."""
         mgr = self._manager
         if not mgr: return {}
         cfg = mgr._config.get_module_config(module) or {}
+        if full and module not in mgr._loaded and module in mgr.available_modules():
+            cfg = mgr.full_config(module)
         if module in mgr._loaded:
             cfg = mgr._loaded[module]._config   # includes runtime defaults
         return _redact(cfg)
@@ -1655,6 +1685,8 @@ class WebuiModule(BaseModule):
             return {"ok": False, "error": "Takový modul neexistuje"}
         body = {k: v for k, v in body.items() if v != "•••"}      # a password sent back unchanged
         try:
+            if module == "webui" and "wled_url" in body:
+                body["wled_url"] = _wled_address(body["wled_url"])
             mgr.check_config(module, body)                        # before any of it is stored
             for dotkey, val in body.items():
                 parts = dotkey.split(".")
@@ -2105,7 +2137,6 @@ class WebuiModule(BaseModule):
     def _pihole_serve_all(self) -> None:
         """Pi-hole v6 serves only "/" and /admin unless webserver.serve_all is
         on — the portal needs /rpicore-portal.js. Takes effect without restart."""
-        import shutil
         if not shutil.which("pihole-FTL"):
             return
         try:
@@ -2147,26 +2178,49 @@ class WebuiModule(BaseModule):
         return https
 
     def create_portal_page(self, overwrite: bool = True) -> str:
-        """Write portal page to /var/www/html/index.html (Pi-hole's lighttpd web root)."""
-        pi_ip  = self._get_hostname()
-        html   = _portal_html(pi_ip, f"http://{pi_ip}:{self._config['port']}/rpicore", f"https://{pi_ip}/admin/",
-                              str(self._config.get("wled_url") or "").strip())
+        """Write the start page to /var/www/html/index.html (the web root of Pi-hole or another web server).
+        overwrite=False (every start, a new WLED address) leaves a page somebody else wrote alone."""
+        with self._portal_lock:
+            return self._write_portal_page(overwrite)
+
+    def wled_url(self) -> str:
+        try:
+            return _wled_address(self._config.get("wled_url"))
+        except ValueError:                  # written by hand into config.yaml
+            return ""
+
+    def _own_portal(self) -> str | None:
+        """The start page in the web root, None when there is none or somebody else wrote it."""
+        try:
+            page = (_PORTAL_ROOT / "index.html").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        return page if "rpicore-portal" in page else None
+
+    def _on_config_change(self, changed: dict) -> None:
+        if "wled_url" in changed:
+            self.create_portal_page(overwrite=False)
+
+    def _write_portal_page(self, overwrite: bool) -> str:
+        pi_ip, own = self._get_hostname(), self._own_portal()
+        if pi_ip == "localhost" and own:           # no network yet, that's no reason to forget the address
+            was = re.search(r'id="rc-link" href="http://([^:/"]+):', own)
+            pi_ip = was.group(1) if was else pi_ip
+        html   = _portal_html(pi_ip, f"http://{pi_ip}:{self._config['port']}/rpicore",
+                              f"https://{pi_ip}/admin/" if _pihole_installed() else "",
+                              self.wled_url())
         i18n_js = _i18n_file(html)
         html = html.replace("<!--I18N-->", '<script src="/rpicore-i18n.js"></script>' if i18n_js else "")
         dest   = _PORTAL_ROOT / "index.html"
         try:
             if not dest.parent.exists():
                 return ""          # no web server installed — nothing to do
-            # icons + link script are refreshed on every start, the page only on request
             self._write_portal_icons(dest.parent)
             self.refresh_portal_links()
             (dest.parent / "rpicore-i18n.js").write_text(i18n_js, encoding="utf-8")
             self._pihole_serve_all()
-            # starší vygenerovanou stránku (bez „v6“) při startu nahradit novou verzí
-            if not overwrite and dest.exists() and "rpicore-portal v7" in dest.read_text(errors="replace"):
-                return str(dest)
-            if not overwrite and dest.exists() and "rpicore-portal" not in dest.read_text(errors="replace"):
-                return str(dest)          # cizí stránka – nepřepisovat
+            if own == html or not overwrite and own is None and dest.exists():
+                return str(dest)          # nothing new, or a page somebody else wrote
             dest.write_text(html, encoding="utf-8")
             self.log.info("Portal page written → %s", dest)
             return str(dest)
