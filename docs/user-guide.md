@@ -128,6 +128,20 @@ alarms.
 - **Date and time in recordings** prints a small label into snapshots, clips and recordings. Motion detection still sees
   what is under it. Admin only.
 
+### Recordings
+
+![Day line, the player with motion marked in the picture, and a list of clips](images/camera-recordings.webp)
+
+Pick a day, then a clip in the list or on the line of the day. Blue bars are recordings, dots below are snapshots. Zoom the
+line with **+**, Ctrl + the mouse wheel or two fingers, and drag it.
+
+- A clip plays with sound while it still downloads. When it ends, the next one starts. Going to an older clip twice in a
+  row turns the direction round.
+- **Show motion** marks what moved, with the zones and sensitivity set now. The bars under the slider show when.
+- Click the picture to pause, press the arrows to skip 5 seconds, double-click to zoom. **Full screen** works too.
+- **Download** offers the original or a smaller file. Both are MKV, which VLC plays. The Android app can make an MP4.
+- **Delete** also deletes the clip's snapshot. It needs the right to delete recordings.
+
 ### Files and settings
 
 ![List of recordings with download and delete](images/camera-files.webp)

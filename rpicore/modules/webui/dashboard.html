@@ -308,6 +308,48 @@ body.cam-full{overflow:hidden}
 .cam-tools button{width:38px;height:38px;border:0;border-radius:10px;background:rgba(0,0,0,.55);color:#fff;display:grid;place-items:center;cursor:pointer}
 .cam-tools button[hidden]{display:none}.cam-tools button:hover{background:rgba(0,0,0,.75)}.cam-tools svg{width:20px;height:20px}
 .cam .cam-msg{position:absolute;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;color:#aab;font-size:14px;text-align:center;padding:16px}
+.cam.zm canvas{width:100%;height:100%;object-fit:contain;display:block;user-select:none;-webkit-user-select:none}
+/* recordings: line of the day, player, list */
+.rc-days{display:flex;gap:6px;overflow-x:auto;scrollbar-width:thin;padding-bottom:4px}.rc-days .btn{flex-shrink:0}
+.rc-days .btn.on{background:var(--accent-soft);border-color:var(--accent)}
+.rc-tlh{display:flex;align-items:center;gap:4px;margin:8px 0 4px;font-size:12px;color:var(--muted)}.rc-tlh span{flex:1;min-width:0}
+#rc-tl{display:block;width:100%;height:80px;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+#rc-tl.in{cursor:grab}#rc-tl.hit{cursor:pointer}
+.rc-main{display:grid;gap:14px 18px;margin-top:10px}
+.rc-main>*{min-width:0}.rc-main>:empty{display:none}
+.clp .cam{aspect-ratio:4/3;max-height:min(72dvh,760px);width:100%;cursor:pointer}
+.clp .cam:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.clp-t,.clp-z{position:absolute;top:8px;padding:2px 7px;border-radius:7px;background:rgba(0,0,0,.55);color:#fff;font-size:13px;pointer-events:none;font-variant-numeric:tabular-nums}
+.clp-t{left:8px;font-family:var(--mono)}.clp-z{left:50%;transform:translateX(-50%)}
+.clp-i{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;color:#fff}
+.clp-i svg{width:64px;height:64px;fill:currentColor;opacity:.85}
+.clp-i i{width:42px;height:42px;border-radius:50%;border:4px solid rgba(255,255,255,.25);border-top-color:#fff;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(1turn)}}
+.clp [hidden]{display:none!important}
+.clp-bar{padding-top:6px}
+.clp-s{position:relative}.clp-s input{display:block;margin:0}
+.clp-s canvas{display:block;width:100%;height:5px;pointer-events:none}
+.clp-b{display:flex;align-items:center;gap:6px;margin-top:4px}
+.clp-b .tm{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:4px}
+@media (max-width:480px){.clp-b .mo span{display:none}}
+.clp-b .auto{color:var(--accent)}.clp-b .mo.on{color:#ffb020}
+.clp-x{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}.clp-x>div{flex:1;min-width:130px}
+.clp.full{position:fixed;inset:0;z-index:300;background:#000;color:#fff}
+.clp.full .cam{position:absolute;inset:0;aspect-ratio:auto;max-height:none;border-radius:0;touch-action:none;outline:0}
+.clp.full .clp-x,.clp.full .clp-n{display:none}
+.clp.full .clp-bar{position:absolute;left:calc(12px + env(safe-area-inset-left));right:calc(12px + env(safe-area-inset-right));bottom:calc(12px + env(safe-area-inset-bottom));padding:6px 12px 8px;border-radius:12px;background:rgba(0,0,0,.6);transition:opacity .2s}
+.clp.full .btn.ghost,.clp.full .clp-b .tm{color:#fff}.clp.full .btn.ghost:hover{background:rgba(255,255,255,.15)}
+.clp.full .clp-b .auto{color:#9ccbff}.clp.full .clp-b .mo.on{color:#ffb020}
+.clp.full .cam-tools{bottom:auto;top:calc(12px + env(safe-area-inset-top))}
+.clp.full.idle{cursor:none}.clp.full.idle :is(.clp-bar,.cam-tools){opacity:0;pointer-events:none}.clp.full.idle .cam{cursor:none}
+.rc-ls{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));gap:2px 8px;align-content:start}.rc-ls>.btns{grid-column:1/-1}
+.rc-li{display:flex;align-items:center;gap:12px;width:100%;padding:7px 8px;border:0;border-radius:10px;background:none;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.rc-li:hover{background:var(--card2)}.rc-li.on{background:var(--accent-soft)}
+.rc-li .th{width:64px;height:48px;border-radius:8px;background:var(--card2);display:grid;place-items:center;color:var(--muted);flex-shrink:0;overflow:hidden}
+.rc-li .th img{width:100%;height:100%;object-fit:cover}
+.rc-li b{display:block;font-size:14px;font-weight:600}.rc-li small{font-size:12px;color:var(--muted)}
+@media (min-width:900px){.rc-main.two{grid-template-columns:minmax(0,1.8fr) minmax(250px,1fr)}
+  .rc-main.two #rc-list{position:relative}.rc-main.two .rc-ls{position:absolute;inset:0;overflow-y:auto;scrollbar-width:thin}}
 .mode-sw{display:inline-grid;grid-template-columns:1fr 1fr;background:var(--card2);border-radius:12px;padding:3px;gap:3px}
 .mode-sw button{border:0;background:transparent;color:var(--muted);height:34px;padding:0 14px;border-radius:9px;font:600 14px var(--font);cursor:pointer;display:flex;align-items:center;gap:6px;justify-content:center}
 .mode-sw button.on{background:var(--card);color:var(--text);box-shadow:var(--shadow)}
@@ -542,6 +584,7 @@ details.more[open]>summary .chev{transform:rotate(180deg)}
 <nav class="bnav" id="bnav" aria-label="Rychlá navigace"></nav>
 <div class="toasts" id="toasts"></div>
 
+<!-- CLIPS -->
 <script>
 'use strict';
 // ── Icons (feather-style, inline SVG) ─────────────────────────────────────────
@@ -589,6 +632,7 @@ const ICONS={
   grid:'<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>',
   image:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
   video:'<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/>',
+  move:'<path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3"/><circle cx="12" cy="12" r="3.5"/>',
   max:'<path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>',
   shuffle:'<polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/>',
   repeat:'<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
@@ -1407,6 +1451,7 @@ PAGES.camera=async el=>{
       ${info.intercom?`<div class="tg"><div class="tg-t"><b>Reproduktor pro interkom</b><span>Hraje z něj hlas po stisku Mluvit. Výstup hudby se tím nemění. Nový Bluetooth reproduktor spáruješ v Médiích, modul Média k tomu musí běžet.</span></div></div>
       <div class="btns" id="spk" style="margin:0"><div class="skel" style="flex:1;height:40px"></div></div>`:''}`):''}
     </div>
+    ${hasPerm('files_view')?recCard():''}
     ${ctl?camCtlCard(ctl,info.timestamp):''}
     ${hasPerm('files_view')?`<section class="card"><div class="ch"><h3>${icon('file')}Soubory</h3><div class="ch-act">
       <div class="tabs"><button id="tab-recordings" onclick="loadFiles('recordings')">Nahrávky</button><button id="tab-snapshots" onclick="loadFiles('snapshots')">Snímky</button></div>
@@ -1428,7 +1473,7 @@ PAGES.camera=async el=>{
   </div>`;
   after(el,()=>{
     if(S.camera&&S.camera.mode===mode)camLive();       // says why there is no picture right away
-    if(hasPerm('files_view')){_camFilesAll=false;loadFiles(_camFolder);}
+    if(hasPerm('files_view')){_camFilesAll=false;loadFiles(_camFolder);recInit({zones:mot.zones||[],sensitivity:+mot.sensitivity||25});cleanups.push(recLeave);}
     spkLoad();zmInit();
     cleanups.push(()=>{const img=$('#cam-live');if(img){if(document.body.classList.contains('cam-full'))camFull(false);img.removeAttribute('src');img.remove();}camAudioStop();camTalkStop();});
   });
@@ -1559,56 +1604,64 @@ async function camLiveStamp(btn){
   if(r.ok&&r.result.timestamp?.supported===false)toast(NO_STAMP,'err');
 }
 // ── bigger live picture: + and −, two fingers, double click, Ctrl + wheel; an enlarged one is moved by dragging ──
-const ZM={k:1,x:0,y:0,p:new Map(),tap:0};
-function zmDraw(){
-  const i=$('#cam-live'),b=i&&i.parentNode;if(!i)return;
-  const W=b.clientWidth,H=b.clientHeight,r=Math.min(W/(i.naturalWidth||W),H/(i.naturalHeight||H));
-  const lim=(size,box)=>Math.max(0,(size*r*ZM.k-box)/2),lx=lim(i.naturalWidth||W,W),ly=lim(i.naturalHeight||H,H);
-  ZM.x=Math.max(-lx,Math.min(lx,ZM.x));ZM.y=Math.max(-ly,Math.min(ly,ZM.y));
-  i.style.transform=ZM.k===1?'':`translate(${ZM.x}px,${ZM.y}px) scale(${ZM.k})`;
-  b.classList.toggle('in',ZM.k>1);const o=$('#zm-out');if(o)o.hidden=ZM.k===1;
-}
-/** *f* times bigger, what is at the point (from the middle of the box) stays there */
-function zmStep(f,px=0,py=0){
-  const k=Math.max(1,Math.min(8,ZM.k*f)),q=k/ZM.k;
-  ZM.x=px-(px-ZM.x)*q;ZM.y=py-(py-ZM.y)*q;ZM.k=k<1.02?1:k;zmDraw();
-}
-function zmAt(e){const r=$('#cam-live').parentNode.getBoundingClientRect();return [e.clientX-r.left-r.width/2,e.clientY-r.top-r.height/2];}
-function zmInit(){
-  const b=$('#cam-live')?.parentNode;Object.assign(ZM,{k:1,x:0,y:0});ZM.p.clear();if(!b)return;
+/** *b* = the box, *i* = the picture in it, out(k) is told how many times it is bigger */
+function zoomOn(b,i,out){
+  const Z={k:1,x:0,y:0,moved:false},P=new Map();let from=null;
+  const at=e=>{const r=b.getBoundingClientRect();return [e.clientX-r.left-r.width/2,e.clientY-r.top-r.height/2];};
+  const tool=e=>e.target.closest('button'),dist=(a,c)=>Math.hypot(a[0]-c[0],a[1]-c[1]);
+  Z.draw=()=>{
+    const W=b.clientWidth,H=b.clientHeight,w=i.naturalWidth||i.width||W,h=i.naturalHeight||i.height||H,r=Math.min(W/w,H/h);
+    const lim=(size,box)=>Math.max(0,(size*r*Z.k-box)/2),lx=lim(w,W),ly=lim(h,H);
+    Z.x=Math.max(-lx,Math.min(lx,Z.x));Z.y=Math.max(-ly,Math.min(ly,Z.y));
+    i.style.transform=Z.k===1?'':`translate(${Z.x}px,${Z.y}px) scale(${Z.k})`;
+    b.classList.toggle('in',Z.k>1);out(Z.k);
+  };
+  /** *f* times bigger, what is at the point (from the middle of the box) stays there; 0 = the whole picture */
+  Z.step=(f,px=0,py=0)=>{
+    const k=Math.max(1,Math.min(8,Z.k*f)),q=k/Z.k;
+    Z.x=px-(px-Z.x)*q;Z.y=py-(py-Z.y)*q;Z.k=k<1.02?1:k;Z.draw();
+  };
   b.classList.add('zm');
-  const tool=e=>e.target.closest('button');
-  b.addEventListener('wheel',e=>{if(ZM.k===1&&!e.ctrlKey&&!b.classList.contains('full'))return;
-    e.preventDefault();zmStep(Math.exp(-Math.max(-.25,Math.min(.25,e.deltaY*(e.ctrlKey?.01:.002)))),...zmAt(e));},{passive:false});
-  b.addEventListener('dblclick',e=>{if(!tool(e))ZM.k>1?zmStep(0):zmStep(2.5,...zmAt(e));});
-  b.addEventListener('pointerdown',e=>{if(tool(e)||e.button)return;ZM.p.set(e.pointerId,zmAt(e));if(ZM.k>1||ZM.p.size>1)try{b.setPointerCapture(e.pointerId);}catch(x){}});
+  b.addEventListener('wheel',e=>{if(Z.k===1&&!e.ctrlKey&&!b.closest('.full'))return;
+    e.preventDefault();Z.step(Math.exp(-Math.max(-.25,Math.min(.25,e.deltaY*(e.ctrlKey?.01:.002)))),...at(e));},{passive:false});
+  b.addEventListener('dblclick',e=>{if(!tool(e))Z.k>1?Z.step(0):Z.step(2.5,...at(e));});
+  b.addEventListener('pointerdown',e=>{if(tool(e)||e.button)return;P.set(e.pointerId,at(e));if(P.size<2){Z.moved=false;from=at(e);}else Z.moved=true;
+    if(Z.k>1||P.size>1)try{b.setPointerCapture(e.pointerId);}catch(x){}});
   b.addEventListener('pointermove',e=>{
-    const was=ZM.p.get(e.pointerId);if(!was)return;
-    const now=zmAt(e),o=[...ZM.p].find(([id])=>id!==e.pointerId)?.[1];
-    ZM.p.set(e.pointerId,now);
+    const was=P.get(e.pointerId);if(!was)return;
+    const now=at(e),o=[...P].find(([id])=>id!==e.pointerId)?.[1];
+    P.set(e.pointerId,now);if(dist(now,from)>6)Z.moved=true;
     if(o){                                      // two fingers: move with their middle, enlarge with their distance
-      const d=(a,c)=>Math.hypot(a[0]-c[0],a[1]-c[1])||1,m0=[(was[0]+o[0])/2,(was[1]+o[1])/2],m1=[(now[0]+o[0])/2,(now[1]+o[1])/2];
-      ZM.x+=m1[0]-m0[0];ZM.y+=m1[1]-m0[1];zmStep(d(now,o)/d(was,o),...m1);
-    }else if(ZM.k>1){ZM.x+=now[0]-was[0];ZM.y+=now[1]-was[1];zmDraw();}
+      const m0=[(was[0]+o[0])/2,(was[1]+o[1])/2],m1=[(now[0]+o[0])/2,(now[1]+o[1])/2];
+      Z.x+=m1[0]-m0[0];Z.y+=m1[1]-m0[1];Z.step((dist(now,o)||1)/(dist(was,o)||1),...m1);
+    }else if(Z.k>1){Z.x+=now[0]-was[0];Z.y+=now[1]-was[1];Z.draw();}
   });
-  for(const t of ['pointerup','pointercancel','pointerleave'])b.addEventListener(t,e=>ZM.p.delete(e.pointerId));
+  for(const t of ['pointerup','pointercancel','pointerleave'])b.addEventListener(t,e=>P.delete(e.pointerId));
+  return Z;
+}
+let ZM=null;                                    // of the live picture
+function zmStep(f){if(ZM)ZM.step(f);}
+function zmInit(){
+  const i=$('#cam-live');
+  ZM=i&&zoomOn(i.parentNode,i,k=>{const o=$('#zm-out');if(o)o.hidden=k===1;});
 }
 /** the whole screen, or (an iPhone can't do that) the whole window */
 function camFull(on){
   const b=$('#cam-live')?.parentNode;if(!b)return;
-  on=typeof on==='boolean'?on:!b.classList.contains('full');
+  on=typeof on==='boolean'?on:!b.classList.contains('full');if(on===b.classList.contains('full'))return;
   b.classList.toggle('full',on);document.body.classList.toggle('cam-full',on);
   if(on)b.requestFullscreen?.().catch(()=>{});else if(document.fullscreenElement)document.exitFullscreen();
   zmStep(0);
 }
-document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement)camFull(false);else zmDraw();});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.body.classList.contains('cam-full'))camFull(false);});
-window.addEventListener('resize',()=>{if(ZM.k>1)zmDraw();});
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement){camFull(false);recFull(false);}else if(ZM)ZM.draw();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.body.classList.contains('cam-full')){camFull(false);recFull(false);}});
+window.addEventListener('resize',()=>{for(const z of [ZM,RC.zoom])if(z&&z.k>1)z.draw();});
 function camErr(msg){const i=$('#cam-live'),e=$('#cam-err'),t=$('#cam-err-t');if(!e)return;
   msg=msg||'Obraz z kamery se nepodařilo načíst';if(t&&t.dataset.m!==msg){t.dataset.m=msg;t.textContent=msg;}
   i.style.display='none';e.style.display='flex';}
 /** with every status: the connection of the picture stays open even when the camera gives nothing */
 function camLive(){
+  if(RC.items)recLine();                      // the line with the current time moves
   const c=S.camera,box=$('#cam-card');if(!box||!c||!_camCard)return;
   if(c.mode!==box.dataset.mode){              // changed by the app, a rule or a button
     camAudioStop();camTalkStop();camFull(false);box.outerHTML=_camCard(c.mode,{is_recording:c.is_recording});zmInit();return;}
@@ -1770,19 +1823,19 @@ async function clipWait(){
     await pause(2000);if(me!==_clipW||page!=='camera')return;
     const r=await API.call('camera','clip_status');if(!r.ok)return;
     if(!r.result.active){await pause(2000);if(me!==_clipW||page!=='camera')return;
-      toast('Klip uložen');if(_camFolder==='recordings')loadFiles();return;}
+      toast('Klip uložen');recLoad();if(_camFolder==='recordings')loadFiles();return;}
   }
 }
 async function camSnap(btn){
   const r=await busy(btn,()=>API.post('/api/camera/snapshot'));
-  if(r.ok){toast('Snímek uložen');loadFiles('snapshots');}else toast(r.error,'err');
+  if(r.ok){toast('Snímek uložen');loadFiles('snapshots');recLoad();}else toast(r.error,'err');
 }
 async function camRec(btn){
   const recording=btn.classList.contains('danger');
   const r=await busy(btn,()=>API.post('/api/camera/record/'+(recording?'stop':'start')));
   if(!r.ok){toast(r.error,'err');return;}
   recBtn(!recording);
-  if(recording){toast('Uloženo: '+String(r.path||'').split('/').pop());loadFiles('recordings');}else toast('Nahrávám…');
+  if(recording){toast('Uloženo: '+String(r.path||'').split('/').pop());loadFiles('recordings');recLoad();}else toast('Nahrávám…');
 }
 const CAM_FILES_PREVIEW=5;
 let _camFilesAll=false,_camFiles=null;
@@ -1815,7 +1868,402 @@ function renderFiles(){
 async function delFile(path){
   if(!confirm('Smazat soubor '+trRaw(path.split('/').pop())+'?'))return;
   const r=await API.post('/api/files/delete',{path});
-  if(r.ok){toast('Smazáno');loadFiles();}else toast(r.error,'err');
+  if(r.ok){toast('Smazáno');loadFiles();recLoad();}else toast(r.error,'err');
+}
+// ── Recordings: line of the day and a player, the same as in the app. The logic is in clips.js. ──
+const REC_KIND={clip:'Pohyb',rec:'Nahrávání',manual:'Ruční záznam',snap:'Snímek'};
+const REC_INLINE=60<<20,REC_PRELOAD=30<<20,REC_KEEP=150<<20,REC_VIEW=12e4;       // bytes; the shortest part of the line (ms)
+const RC={items:null,zone:null,day:null,sel:null,order:{back:false},from:0,len:0,shown:5,setup:null,clip:null,play:null,moves:null,zoom:null,
+  motion:false,big:new Set()};
+try{RC.motion=localStorage.getItem('rpicore-clip-motion')==='1';}catch(e){}
+function recCard(){
+  return `<section class="card" id="rc"><div class="ch"><h3>${icon('clock')}Záznamy <span class="sub" id="rc-sub"></span></h3><div class="ch-act">${btnI('refresh','recLoad()','Obnovit')}</div></div>
+    <div id="rc-b"><div class="skel"></div></div></section>`;
+}
+/** a phone on mobile data gets smaller pictures and nothing ahead of time (only some browsers tell) */
+const recMobile=()=>{const n=navigator.connection;return !!n&&(n.saveData||n.type==='cellular');};
+const recUrl=(it,q='')=>'/api/files/download?path='+encodeURIComponent(it.path)+q;
+const recQueue=new RpiClips.Queue(async(clip,signal,watched)=>{
+  const get=async low=>{
+    clip.begin();clip.low=low;
+    const r=await fetch(recUrl(clip.item,'&inline=1'+(low?'&q=low':'')),{credentials:'same-origin',signal});
+    if(r.status===401){location.href='/login?next='+encodeURIComponent(location.pathname);throw new Error('Nepřihlášen');}
+    if(!r.ok){const e=await r.json().catch(()=>({}));throw Object.assign(new Error(e.error||'HTTP '+r.status),{status:r.status});}
+    const whole=r.headers.get('content-length'),rd=r.body.getReader();let n=0;
+    for(;;){const p=await rd.read();if(p.done)break;n+=p.value.length;clip.push(p.value);}
+    if(whole?n<+whole:!clip.ended())throw new TypeError('cut');           // a smaller one has its end marked, its size isn't known ahead
+  };
+  if(!recMobile())return get(false);
+  try{await get(true);}catch(e){if(e.status!==503||!watched())throw e;await get(false);}       // the Pi can't make a smaller one now
+},REC_KEEP);
+const recWhy=e=>e?e.name==='TypeError'?'Spojení se přerušilo':e.message||'Chyba':'soubor nejde přečíst';
+const recDur=it=>Math.round((it.end-it.start)/1000)+' s';
+const recDay=()=>(RC.items||[]).filter(i=>i.day===RC.day);
+
+function recInit(setup){RC.setup=setup;RC.items=RC.sel=null;recLoad();}
+function recLeave(){recFull(false);recStop();recQueue.close(true);RC.items=RC.sel=null;recPool.end();}
+async function recLoad(){
+  const b=$('#rc-b');if(!b)return;
+  const [r,s]=await Promise.all(['recordings','snapshots'].map(f=>API.get('/api/files?folder='+f)));
+  if(!b.isConnected)return;
+  if(!r.files){if(!RC.items)b.innerHTML=`<div class="note err">${esc(r.error||'Chyba')}</div>`;else toast(r.error||'Chyba','err');return;}
+  RC.zone=RpiClips.zone(S.host.tz,S.host.utc_offset);
+  RC.items=RpiClips.parse([...r.files,...(s.files||[])],RC.zone);RC.items.forEach(i=>{i.day=RC.zone.day(i.at);});
+  const days=[...new Set(RC.items.map(i=>i.day))].sort().reverse(),vids=RC.items.filter(i=>i.video).length;
+  $('#rc-sub').textContent=RC.items.length?[pl(vids,'záznam','záznamy','záznamů'),pl(RC.items.length-vids,'snímek','snímky','snímků'),pl(days.length,'den','dny','dní')].join(' · '):'';
+  if(!RC.items.length){recStop();recQueue.close();RC.sel=null;b.innerHTML='<div class="empty">Zatím žádné záznamy. Klipy vznikají při pohybu v režimu Pryč.</div>';return;}
+  const was=RC.sel;RC.sel=was&&RC.items.find(i=>i.path===was.path)||null;
+  if(!$('#rc-tl')){
+    b.innerHTML=`<div class="rc-days" id="rc-days"></div>
+      <div class="rc-tlh"><span id="rc-tlt"></span>${btnI('minus','recZoom(1/4)','Oddálit','sm ghost')}${btnI('plus','recZoom(4)','Přiblížit','sm ghost')}${btnI('max','recZoom(0)','Celý den','sm ghost')}</div>
+      <canvas id="rc-tl" aria-hidden="true"></canvas><div class="rc-main" id="rc-main"><div id="rc-p"></div><div id="rc-list"></div></div>`;
+    recLineInit($('#rc-tl'));
+  }
+  if(!days.includes(RC.day)||!RC.len)recDaySet(days.includes(RC.day)?RC.day:days[0],true);
+  $('#rc-days').innerHTML=days.map(d=>{const n=RC.items.filter(i=>i.video&&i.day===d).length;
+    return `<button class="btn sm${d===RC.day?' on':''}" data-d="${d}" aria-pressed="${d===RC.day}" onclick="recDaySet('${d}')">${recDayName(d)}${n?` · ${n}`:''}</button>`;}).join('');
+  if(was&&!RC.sel)recShow(null);else recList();
+  recAhead();recBar();recLine();
+}
+function recDayName(d){
+  const now=srvNow()*1000,z=RC.zone;
+  if(d===z.day(now))return 'Dnes';
+  if(d===z.day(z.range(z.day(now))[0]-1))return 'Včera';
+  return new Date(d+'T00:00:00Z').toLocaleDateString(RPI_LOC,{timeZone:'UTC',weekday:'short',day:'numeric',month:'numeric'});
+}
+function recDaySet(d,quiet){
+  const [a,b]=RC.zone.range(d);RC.day=d;RC.from=a;RC.len=b-a;RC.shown=innerWidth<900?5:10;
+  document.querySelectorAll('#rc-days .btn').forEach(e=>{const on=e.dataset.d===d;e.classList.toggle('on',on);e.setAttribute('aria-pressed',on);});
+  if(!quiet){recShow(null);recLine();}
+}
+
+// the list of the day
+function recList(){
+  const el=$('#rc-list');if(!el)return;
+  const day=recDay(),vids=day.filter(i=>i.video),lone=day.filter(s=>!s.video&&!vids.some(v=>RpiClips.snapFor(v,[s])));
+  const rows=[...vids,...lone].sort((a,b)=>b.at-a.at),at=rows.indexOf(RC.sel),n=Math.max(RC.shown,at+1);
+  $('#rc-main').classList.toggle('two',!!RC.sel);
+  el.innerHTML=`<div class="rc-ls">${rows.slice(0,n).map(i=>{const t=i.video?RpiClips.snapFor(i,day):i;
+    return `<button class="rc-li${i===RC.sel?' on':''}" data-p="${esc(i.path)}" ${i===RC.sel?'aria-current="true"':''} onclick="recPick(this.dataset.p)"><span class="th">${t?`<img loading="lazy" alt="" src="${esc(recUrl(t,'&inline=1'))}" onerror="this.remove()">`:icon(i.video?'video':'image')}</span>
+      <span><b>${RC.zone.hm(i.at)} · <span>${REC_KIND[i.kind]}</span></b><small>${i.video?recDur(i)+' · ':''}${esc(dec(i.sizeStr))}</small></span></button>`;}).join('')}
+    ${rows.length>n?`<div class="btns" style="margin-top:8px"><button class="btn" onclick="RC.shown=${n+20};recList()">Zobrazit více (${rows.length-n})</button></div>`:''}</div>`;
+  const ls=el.firstElementChild,on=ls.querySelector('.on');                      // next to the player it scrolls by itself
+  if(on&&ls.scrollHeight>ls.clientHeight)ls.scrollTop=on.offsetTop-ls.clientHeight/2;
+}
+function recPick(path){const it=RC.items.find(i=>i.path===path);if(it)recChoose(it,true);}
+
+// the line of the day
+const recCenter=()=>RC.sel?(RC.sel.start+RC.sel.end)/2:RC.from+RC.len/2;
+function recView(from,len){
+  const [a,b]=RC.zone.range(RC.day);
+  RC.len=Math.min(b-a,Math.max(REC_VIEW,len));RC.from=Math.max(a,Math.min(b-RC.len,from));recLine();
+}
+function recZoom(f){const [a,b]=RC.zone.range(RC.day);if(!f)return recView(a,b-a);const l=Math.min(b-a,Math.max(REC_VIEW,RC.len/f));recView(recCenter()-l/2,l);}
+let _recLineAt=0;
+function recLine(){
+  const c=$('#rc-tl');if(!c||!RC.items||!RC.len)return;
+  const W=c.clientWidth,H=80,q=devicePixelRatio||1;if(!W)return;
+  if(c.width!==Math.round(W*q)||c.height!==Math.round(H*q)){c.width=Math.round(W*q);c.height=Math.round(H*q);}
+  const g=c.getContext('2d'),css=getComputedStyle(c),v=n=>css.getPropertyValue(n).trim(),z=RC.zone,[a,b]=z.range(RC.day),whole=RC.len>=b-a,end=RC.from+RC.len;
+  const x=t=>Math.max(0,Math.min(W,(t-RC.from)/RC.len*W)),day=recDay();
+  const box=(x0,y,w,h,r,col)=>{g.fillStyle=col;g.beginPath();g.roundRect?g.roundRect(x0,y,w,h,r):g.rect(x0,y,w,h);g.fill();};
+  g.setTransform(q,0,0,q,0,0);g.clearRect(0,0,W,H);
+  box(0,8,W,26,6,v('--card2'));
+  const st=[1,2,5,10,15,30,60,120,180,360].find(m=>m*6e4/RC.len*W>=44)||360;
+  g.font='11px '+css.fontFamily;g.textBaseline='top';
+  for(const t of RpiClips.ticks(z,RC.day,st,RC.from,end)){
+    g.fillStyle=v('--line2');g.fillRect(x(t),34,1,5);
+    const s=st>=60?String(z.wall(t).getUTCHours()):z.hm(t);
+    g.fillStyle=v('--muted');if(x(t)+2+g.measureText(s).width<=W)g.fillText(s,x(t)+2,54);
+  }
+  for(const i of day)if(i.video&&i.end>=RC.from&&i.start<=end)box(x(i.start),8,Math.max(3,x(i.end)-x(i.start)),26,2,v(i===RC.sel?'--green':'--accent'));
+  for(const i of day)if(!i.video&&i.at>=RC.from&&i.at<=end){g.fillStyle=v(i===RC.sel?'--green':'--yellow');g.beginPath();g.arc(x(i.at),44,2.5,0,7);g.fill();}
+  const mark=(t,col)=>{if(t>=RC.from&&t<=end){g.fillStyle=col;g.fillRect(x(t)-1,4,2,34);}};
+  mark(srvNow()*1000,v('--red'));if(RC.play)mark(RC.sel.start+RC.play.pos,v('--text'));
+  c.classList.toggle('in',!whole);_recLineAt=performance.now();
+  const h=RC.len/36e5,s=whole?(matchMedia('(pointer:coarse)').matches?'Celý den · přibliž roztažením prstů':'Celý den · přibliž Ctrl + kolečkem'):
+    `${z.hm(RC.from)} – ${z.hm(end)} · ${h>=1?nf(h,0,1)+' h':Math.round(RC.len/6e4)+' min'}`,t=$('#rc-tlt');
+  if(t.dataset.t!==s){t.dataset.t=s;t.textContent=s;}
+}
+function recLineInit(c){
+  const P=new Map();let mode=0,acc=0,from=0;                      // 1 = moving, 2 = two fingers
+  const at=e=>e.clientX-c.getBoundingClientRect().left,time=x=>RC.from+x/c.clientWidth*RC.len;
+  const hit=e=>RpiClips.pick(recDay(),time(at(e)),Math.max(RC.len/70,15e3));
+  const zoom=(x,f,pan=0)=>{const w=c.clientWidth,[a,b]=RC.zone.range(RC.day),t=time(x),l=Math.min(b-a,Math.max(REC_VIEW,RC.len/f));recView(t-(x+pan)/w*l,l);};
+  c.addEventListener('pointerdown',e=>{if(e.button)return;P.set(e.pointerId,at(e));if(P.size>1)mode=2;else{mode=acc=0;from=at(e);}
+    if(P.size>1||c.classList.contains('in'))try{c.setPointerCapture(e.pointerId);}catch(x){}});
+  c.addEventListener('pointermove',e=>{
+    const was=P.get(e.pointerId),now=at(e);
+    if(was===undefined){const h=hit(e);c.classList.toggle('hit',!!h);c.title=h?`${RC.zone.hms(h.at)} · ${tr(REC_KIND[h.kind])}`:'';return;}
+    P.set(e.pointerId,now);acc=Math.max(acc,Math.abs(now-from));
+    if(mode===2){const o=[...P].find(([id])=>id!==e.pointerId)?.[1];if(o===undefined)return;
+      zoom((was+o)/2,Math.max(8,Math.abs(now-o))/Math.max(8,Math.abs(was-o)),(now-was)/2);}
+    else if(acc>6&&c.classList.contains('in')){mode=1;recView(RC.from-(now-was)/c.clientWidth*RC.len,RC.len);}
+  });
+  c.addEventListener('pointerup',e=>{if(P.delete(e.pointerId)&&!mode&&acc<=6){const h=hit(e);if(h)recChoose(h);}});
+  for(const t of ['pointercancel','pointerleave'])c.addEventListener(t,e=>P.delete(e.pointerId));
+  c.addEventListener('wheel',e=>{
+    const side=e.deltaX||(e.shiftKey?e.deltaY:0);
+    if(e.ctrlKey){e.preventDefault();zoom(at(e),Math.exp(-Math.max(-.5,Math.min(.5,e.deltaY*.005))));}
+    else if(side&&c.classList.contains('in')){e.preventDefault();recView(RC.from+side/c.clientWidth*RC.len,RC.len);}
+  },{passive:false});
+  const ro=new ResizeObserver(()=>{recLine();recMarks();});ro.observe(c);cleanups.push(()=>ro.disconnect());
+}
+
+// what plays; *hand* = chosen by hand, only that decides the direction
+function recChoose(it,scroll){
+  const was=RC.sel;
+  if(was&&was!==it&&was.video&&it.video){
+    const o=RpiClips.step(RC.order,it.start<was.start);
+    if(o.back!==!!RC.order.back)toast(o.back?'Teď se budou samy přehrávat starší záznamy':'Teď se budou samy přehrávat novější záznamy');
+    RC.order=o;
+  }
+  if(it!==was||!RC.play)recShow(it);
+  if(scroll){const p=$('#rc-p').getBoundingClientRect();if(p.top<60||p.bottom>innerHeight)$('#rc-p').scrollIntoView({block:p.height>innerHeight-80?'start':'center'});}
+}
+/** the older or newer one of the same day; snapshots only when there is no recording */
+function recNear(back,video){
+  const s=RC.sel,day=recDay(),l=s?day.filter(i=>(back?i.start<s.start:i.start>s.start)&&(i.video||!video&&!day.some(d=>d.video))):[];
+  return (back?l[l.length-1]:l[0])||null;
+}
+function recStep(back){const to=recNear(back);if(to)recChoose(to);}
+function recStop(){
+  const p=RC.play;RC.play=RC.clip=RC.moves=null;if(!p)return;
+  cancelAnimationFrame(p.raf);p.gone=true;if(p.bmp)p.bmp.close();recMute();
+}
+function recAhead(){
+  if(!RC.sel||!RC.sel.video){recQueue.close();return;}
+  const v=recDay().filter(i=>i.video),i=v.indexOf(RC.sel),d=RC.order.back?-1:1;
+  recQueue.then(recMobile()||i<0?[]:[i+d,i+2*d,i-d,i-2*d].map(k=>v[k]).filter(x=>x&&x.size>0&&x.size<=REC_PRELOAD));
+}
+function recShow(it){
+  it=it&&RC.items?.find(i=>i.path===it.path)||it;                 // the list may have been loaded again since
+  recStop();RC.sel=it;
+  const el=$('#rc-p');if(!el)return;
+  if(!it){recFull(false);RC.zoom=null;el.innerHTML='';recQueue.close();recList();recLine();return;}
+  if(!$('#rc-box')){                                              // the player stays when another one is chosen, also on the whole screen
+    el.innerHTML=`<div class="clp" id="rc-clp"><div class="cam" id="rc-box" tabindex="0" role="group" aria-label="Záznam"><canvas id="rc-cv"></canvas>
+        <span class="clp-t" id="rc-t" translate="no" hidden></span><span class="clp-z" id="rc-z" translate="no" hidden></span><div class="clp-i" id="rc-i" hidden></div><div class="cam-msg" id="rc-msg" hidden></div>
+        <div class="cam-tools"><button onclick="RC.zoom.step(1/1.6)" id="rc-out" aria-label="Oddálit" title="Oddálit" hidden>${icon('minus')}</button><button onclick="RC.zoom.step(1.6)" aria-label="Přiblížit" title="Přiblížit (dvojklik, dva prsty nebo Ctrl + kolečko)">${icon('plus')}</button><button onclick="recFull()" id="rc-fs"></button></div></div>
+      <div class="clp-bar"><div class="clp-s" id="rc-s"><input type="range" id="rc-r" min="0" value="0" step="any" aria-label="Místo v záznamu" oninput="recSeek(+this.value)"><canvas id="rc-m"></canvas></div>
+        <div class="clp-b">${btnI('prev','recStep(true)','Předchozí','ghost')}<button class="btn ghost ic" id="rc-pp" onclick="recToggle()"></button>${btnI('next','recStep(false)','Další','ghost')}
+          <span class="tm" id="rc-tm" translate="no"></span><span class="spacer"></span><button class="btn ghost mo" onclick="recMotion()" title="Ukázat pohyb" aria-label="Ukázat pohyb">${icon('move')}<span>Ukázat pohyb</span></button></div></div>
+      <div class="tiny muted clp-n" id="rc-n"></div>
+      <div class="clp-x"><div><b id="rc-h"></b><div class="tiny muted" id="rc-hs"></div></div>
+        <button class="btn" onclick="recSave()">${icon('download')}Stáhnout</button>${btnI('trash','recDel()','Smazat','','files')}</div></div>`;
+    const b=$('#rc-box'),k=$('#rc-clp');let quiet=false,click=0;
+    RC.zoom=zoomOn(b,$('#rc-cv'),n=>{$('#rc-out').hidden=n===1;const z=$('#rc-z');z.hidden=n<1.01;z.textContent=nf(n,1)+'×';});
+    b.addEventListener('pointerdown',()=>{quiet=k.classList.contains('idle');},true);
+    b.addEventListener('click',e=>{                               // a double click enlarges, so one waits a while
+      if(e.target.closest('button')||RC.zoom.moved)return;
+      clearTimeout(click);if(e.detail>1||quiet)return;
+      click=setTimeout(()=>{if(RC.play)recToggle();else if(RC.sel&&!RC.sel.video)recFull();},250);
+    });
+    b.addEventListener('keydown',e=>{
+      if(e.target!==b)return;
+      const d={ArrowLeft:-5e3,ArrowRight:5e3}[e.key];
+      if(e.key===' '||e.key==='Enter')recToggle();else if(d&&RC.play)recSeek(RC.play.pos+d);else return;
+      e.preventDefault();
+    });
+    let idle=0;const wake=()=>{k.classList.remove('idle');clearTimeout(idle);
+      if(k.classList.contains('full'))idle=setTimeout(()=>{if(k.classList.contains('full')&&(!RC.play||RC.play.want&&!RC.play.end&&!RC.clip.error))k.classList.add('idle');},3500);};
+    for(const t of ['pointermove','pointerdown','keydown','focusin'])k.addEventListener(t,wake,true);
+    k._wake=wake;
+  }
+  RC.zoom.step(0);
+  const cv=$('#rc-cv');cv.width=640;cv.height=480;
+  $('#rc-h').innerHTML=`<span>${REC_KIND[it.kind]}</span> · ${RC.zone.hms(it.at)}`;
+  $('#rc-hs').textContent=(it.video?recDur(it)+' · ':'')+dec(it.sizeStr);
+  $('#rc-s').hidden=$('#rc-pp').hidden=!it.video;
+  if(RC.len<864e5*.95&&(it.start<RC.from||it.start>RC.from+RC.len))RC.from=it.start-RC.len/3;
+  recView(RC.from,RC.len);recList();recBar();
+  if(!it.video){recQueue.close();recSnap(it);return;}
+  if(it.size>REC_INLINE&&!RC.big.has(it.path)){
+    recQueue.close();recMsg(`Velký záznam (${dec(it.sizeStr)})`,'Načíst a přehrát',()=>{RC.big.add(it.path);recShow(it);});return;}
+  recMsg('');RC.clip=recQueue.open(it);recAhead();recPlay(it,RC.clip);
+}
+/** a message over the picture with a button; nothing = no message */
+function recMsg(text,btn,fn){
+  const m=$('#rc-msg');m.hidden=!text;m.innerHTML=text?`<span>${esc(text)}</span><button class="btn sm">${esc(btn)}</button>`:'';
+  if(text){m.lastChild.onclick=fn;$('#rc-i').hidden=$('#rc-t').hidden=true;}
+}
+async function recSnap(it){
+  recMsg('');$('#rc-t').hidden=true;recIcon('wait');
+  const i=new Image();i.src=recUrl(it,'&inline=1');
+  const ok=await i.decode().then(()=>true,()=>false);
+  if(RC.sel?.path!==it.path||!$('#rc-cv'))return;
+  recIcon('');if(!ok){recMsg('Snímek nejde načíst','Zkusit znovu',()=>recShow(it));return;}
+  const c=$('#rc-cv');c.width=i.naturalWidth;c.height=i.naturalHeight;c.getContext('2d').drawImage(i,0,0);RC.zoom.draw();
+}
+function recIcon(s){const e=$('#rc-i');if(e.dataset.s===s&&e.hidden===!s)return;e.dataset.s=s;e.hidden=!s;e.innerHTML=s==='wait'?'<i></i>':s?icon(s):'';}
+/** buttons that don't change with every picture */
+function recBar(){
+  const k=$('#rc-clp');if(!k||!RC.sel)return;
+  const p=RC.play,on=!!p&&p.want&&!p.end,[prev,,next]=k.querySelectorAll('.clp-b .btn'),pp=$('#rc-pp'),t=on?'Pauza':'Přehrát';
+  if(pp.dataset.t!==t){pp.dataset.t=t;pp.innerHTML=icon(on?'pause':'play');pp.title=t;pp.setAttribute('aria-label',t);}
+  pp.disabled=!p;
+  for(const [b,back] of [[prev,true],[next,false]]){const to=recNear(back);b.disabled=!to;b.classList.toggle('auto',!!to&&RC.sel.video&&!!RC.order.back===back);}
+  const f=$('#rc-fs'),big=k.classList.contains('full'),ft=big?'Zavřít celou obrazovku':'Celá obrazovka';
+  if(f.dataset.t!==ft){f.dataset.t=f.title=ft;f.setAttribute('aria-label',ft);f.innerHTML=icon(big?'x':'max');}
+  const m=k.querySelector('.mo');m.hidden=!RC.sel.video;m.classList.toggle('on',RC.motion);m.setAttribute('aria-pressed',RC.motion);
+  if(k._wake)k._wake();
+}
+
+/** Plays the pictures by the clock of the sound, or by an own one when there is no sound. */
+function recPlay(it,clip){
+  const p=RC.play={pos:0,want:true,ok:false,end:false,shown:-1,frame:0,bmp:null,busy:false,gone:false,at:performance.now(),raf:0,sound:null,tail:false};
+  const tick=now=>{
+    if(p.gone)return;
+    p.raf=requestAnimationFrame(tick);
+    const dt=Math.min(250,now-p.at);p.at=now;                                // the page was hidden: go on from the same place
+    if(!clip.n){if(clip.done){cancelAnimationFrame(p.raf);p.gone=true;RC.play=null;recBar();recMsg('Záznam nejde načíst: '+recWhy(clip.error),'Zkusit znovu',()=>recShow(it));}else recIcon('wait');return;}
+    const dur=p.dur=Math.max(1,clip.done?clip.dur:Math.max(clip.dur,it.end-it.start));
+    p.ok=clip.done||RpiClips.enough(p.pos,clip.loaded(),dur,clip.loading(),p.ok);
+    if(!p.sound&&clip.hasMp3)recSound(p,clip);
+    const run=p.want&&p.ok&&!p.end,a=p.sound,heard=a&&a.ready&&!p.tail&&!a.el.ended;
+    if(a&&a.ready&&a.el.ended&&!p.tail)p.tail=true;                          // the picture is longer than the sound
+    if(heard){
+      if(run&&a.el.paused&&!a.asked){a.asked=true;a.el.play().catch(e=>{if(e.name==='NotAllowedError'&&!p.gone){p.want=false;recBar();}}).then(()=>{a.asked=false;});}
+      else if(!run&&!a.el.paused)a.el.pause();
+      if(!a.el.seeking&&a.el.readyState>1)p.pos=a.el.currentTime*1000;
+    }else if(run)p.pos+=dt;
+    if(p.pos>=dur&&clip.done&&!p.end){
+      p.pos=dur;p.end=true;if(a)a.el.pause();
+      const next=!clip.error&&p.want&&recNear(!!RC.order.back,true);
+      if(next){recShow(next);return;}
+      recBar();
+    }
+    const i=clip.indexAt(p.pos);
+    if(i!==p.shown&&!p.busy){
+      p.busy=true;p.shown=i;const pic=clip.pic(i);
+      createImageBitmap(pic instanceof Blob?pic:new Blob([pic])).then(b=>{if(p.gone){b.close();return;}if(p.bmp)p.bmp.close();p.bmp=b;p.frame=i;recDraw();},()=>{}).then(()=>{p.busy=false;});
+    }
+    recIcon(!p.bmp||run!==(p.want&&!p.end)?'wait':p.want&&!p.end?'':'play');
+
+    const t=$('#rc-t'),s=RC.zone.hms(it.start+p.pos);if(t.textContent!==s)t.textContent=s;t.hidden=false;
+    const r=$('#rc-r');if(+r.max!==dur)r.max=dur;r.value=p.pos;
+    const mm=v=>`${Math.floor(v/6e4)}:${String(Math.floor(v/1000)%60).padStart(2,'0')}`,tm=$('#rc-tm'),ts=`${mm(p.pos)} / ${mm(dur)}`;if(tm.textContent!==ts)tm.textContent=ts;
+    if(now-_recLineAt>200){
+      const e=RC.from+RC.len,ph=it.start+p.pos;                              // it has just gone over the edge: move on; a line moved away by hand stays
+      if(ph>e&&ph-e<Math.max(RC.len/20,3000)&&RC.len<864e5*.95)recView(ph-RC.len/5,RC.len);else recLine();
+      recNote();
+    }
+  };
+  p.raf=requestAnimationFrame(tick);
+  recBar();recSearch();
+}
+function recToggle(){
+  const p=RC.play;if(!p)return;
+  if(p.end){recSeek(0);p.want=true;}else p.want=!p.want;
+  recBar();
+}
+function recSeek(ms){
+  const p=RC.play;if(!p||!p.dur)return;
+  p.pos=Math.max(0,Math.min(p.dur-1,ms));p.end=false;
+  const a=p.sound;
+  if(a&&a.ready){const l=a.el.duration;p.tail=isFinite(l)&&p.pos/1000>=l;if(!p.tail)a.el.currentTime=p.pos/1000;}
+  recBar();
+}
+document.addEventListener('visibilitychange',()=>{const p=RC.play;if(document.hidden&&p&&p.sound)p.sound.el.pause();});
+// One element for all: Safari lets it play by itself only after it played on a click once.
+const _recAudio=new Audio();let _recSrc='';
+function recMute(){_recAudio.pause();if(_recSrc)URL.revokeObjectURL(_recSrc);_recSrc='';_recAudio.removeAttribute('src');_recAudio.load();}
+function recSound(p,clip){
+  const a=p.sound={el:_recAudio,ready:false,asked:false},el=a.el;
+  const open=src=>{recMute();el.src=_recSrc=URL.createObjectURL(src);};
+  const ready=()=>{if(p.gone)return;const l=el.duration;p.tail=isFinite(l)&&p.pos/1000>=l;if(!p.tail&&p.pos>50)el.currentTime=p.pos/1000;a.ready=true;};
+  const whole=()=>{a.ready=false;open(new Blob(clip.sound,{type:'audio/mpeg'}));el.addEventListener('loadedmetadata',ready,{once:true});};
+  if(clip.done){whole();return;}
+  const later=async()=>{while(!p.gone&&!clip.done)await pause(100);if(!p.gone&&clip.soundBytes)whole();};
+  if(!window.MediaSource||!MediaSource.isTypeSupported('audio/mpeg')){later();return;}
+  const ms=new MediaSource();open(ms);
+  ms.addEventListener('sourceopen',async()=>{
+    try{
+      const sb=ms.addSourceBuffer('audio/mpeg');let i=0;
+      if(clip.dur)ms.duration=clip.dur/1000;                                  // or it can't be moved to a place that hasn't come yet
+      const idle=()=>new Promise((ok,no)=>{sb.addEventListener('updateend',ok,{once:true});sb.addEventListener('error',no,{once:true});});
+      while(!p.gone){
+        const end=clip.done;                                                  // first this, then what has come
+        if(i<clip.sound.length){const w=idle();sb.appendBuffer(await new Blob(clip.sound.slice(i,i=clip.sound.length)).arrayBuffer());await w;if(!a.ready)ready();}
+        else if(end){ms.endOfStream();return;}
+        else await pause(50);
+      }
+    }catch(e){if(!p.gone){a.ready=false;later();}}                           // too long for the browser's buffer
+  },{once:true});
+}
+function recDraw(){
+  const p=RC.play,c=$('#rc-cv');if(!p||!p.bmp||!c)return;
+  const b=p.bmp,g=c.getContext('2d');
+  if(c.width!==b.width||c.height!==b.height){c.width=b.width;c.height=b.height;RC.zoom.draw();}
+  g.drawImage(b,0,0);
+  const m=RC.motion&&RC.moves&&RC.moves.at(p.frame);if(!m)return;
+  const w=b.width/RpiClips.W,h=b.height/m.gh;
+  g.fillStyle='rgba(255,176,32,.35)';for(const i of m.cells)g.fillRect(i%RpiClips.W*w,Math.floor(i/RpiClips.W)*h,w,h);
+  g.strokeStyle='#ffb020';g.lineWidth=Math.max(2,b.width/320);for(const [x0,y0,x1,y1] of m.boxes)g.strokeRect(x0*w,y0*h,(x1-x0)*w,(y1-y0)*h);
+}
+
+// where something moves in the recording
+const recPool={list:null,wait:new Map(),id:0,
+  /** picture → grid, in workers so that the player isn't held up */
+  grid(pic){
+    if(!window.OffscreenCanvas)return RpiClips.gridOf(pic,(w,h)=>Object.assign(document.createElement('canvas'),{width:w,height:h}));
+    if(!this.list){
+      const url=URL.createObjectURL(new Blob([$('#clips-js').textContent+'\nRpiClips.work(self);'],{type:'text/javascript'}));
+      this.list=Array.from({length:Math.max(1,Math.min(3,(navigator.hardwareConcurrency||4)-2))},()=>{
+        const w=new Worker(url);w.onmessage=e=>{const f=this.wait.get(e.data.id);this.wait.delete(e.data.id);if(f)f(e.data.grid);};return w;});
+    }
+    return new Promise(ok=>{const id=++this.id;this.wait.set(id,ok);this.list[id%this.list.length].postMessage({id,pic});});
+  },
+  end(){if(this.list)this.list.forEach(w=>w.terminate());this.list=null;this.wait.forEach(f=>f(null));this.wait.clear();},
+};
+function recMotion(){
+  RC.motion=!RC.motion;try{localStorage.setItem('rpicore-clip-motion',RC.motion?'1':'0');}catch(e){}
+  recBar();recSearch();recDraw();
+}
+async function recSearch(){
+  const p=RC.play,clip=RC.clip;RC.moves=null;recMarks();recNote();
+  if(!p||!clip||!RC.motion)return;
+  const m=RC.moves=new RpiClips.Moves(clip),go=()=>RC.moves===m&&!p.gone;
+  for(let i=0;i<30&&go()&&!(p.pos>0)&&p.want;i++)await pause(50);            // the picture first
+  await RpiClips.findMotion(clip,RC.setup,()=>p.frame,pic=>recPool.grid(pic),(found,n)=>{if(!go())return;m.add(found,n);if(found.length){recMarks();if(!p.want||p.end)recDraw();}},go);
+  if(go()){m.part=1;recMarks();recNote();}
+}
+function recMarks(){
+  const c=$('#rc-m'),p=RC.play,m=RC.moves;if(!c)return;
+  const W=c.width=c.clientWidth||1;c.height=5;if(!m||!p||!p.dur)return;
+  const g=c.getContext('2d');g.fillStyle='#ffb020';
+  for(const i of m.frames)g.fillRect(Math.max(0,Math.min(W-3,8+RC.clip.time(i)/p.dur*(W-16)-1.5)),0,3,5);       // the knob of the slider is 16 px wide
+}
+function recNote(){
+  const e=$('#rc-n');if(!e)return;
+  const p=RC.play,m=RC.moves,err=p&&RC.clip&&RC.clip.error;
+  const s=err?'Záznam se nenačetl celý: '+recWhy(err):!p||!m?'':m.at(p.frame)?'Pohyb v obraze':m.part<1?`Hledám pohyb… ${Math.floor(m.part*100)} %`:m.frames.length?'Teď se nic nehýbe':'Podle současného nastavení detekce tu žádný pohyb není';
+  if(e.dataset.s===s)return;
+  e.dataset.s=s;e.innerHTML=s?`<span>${esc(s)}</span>${err?' <button class="btn sm" onclick="recShow(RC.sel)">Zkusit znovu</button>':''}`:'';
+}
+
+function recFull(on){
+  const k=$('#rc-clp');if(!k)return;
+  on=typeof on==='boolean'?on:!k.classList.contains('full');if(on===k.classList.contains('full'))return;
+  k.classList.toggle('full',on);document.body.classList.toggle('cam-full',on);recBar();
+  if(on)k.requestFullscreen?.().catch(()=>{});else if(document.fullscreenElement)document.exitFullscreen();
+  RC.zoom.step(0);k._wake();recMarks();
+}
+function recSave(){
+  const it=RC.sel;if(!it)return;
+  if(!it.video){const a=document.createElement('a');a.href=recUrl(it);a.download=it.name;a.click();return;}
+  recFull(false);
+  const row=(q,t,d)=>`<a class="btn" style="height:auto;padding:12px 14px;justify-content:flex-start;white-space:normal" href="${esc(recUrl(it,q))}" download="${esc(it.name)}" onclick="closeSheet()">${icon('download')}<span><b>${t}</b><br><small class="muted">${d}</small></span></a>`;
+  sheet('V jaké kvalitě stáhnout?',`<div class="stack" style="gap:10px">${row('',`<span>Původní</span> · ${esc(dec(it.sizeStr))}`,'Nejlepší obraz, stáhne se hned.')}${row('&q=low','Menší soubor','Asi čtvrtina dat. RPi ho připravuje během stahování, takže to chvíli trvá.')}
+    <div class="note small">Soubor je ve formátu MKV, přehraje ho třeba VLC. Do MP4 umí záznam převést aplikace pro Android.</div></div>`);
+}
+async function recDel(){
+  const it=RC.sel;if(!it)return;
+  if(!confirm('Smazat soubor '+trRaw(it.name)+'?'))return;
+  const r=await API.post('/api/files/delete',{path:it.path});
+  if(!r.ok){toast(r.error,'err');return;}
+  const s=it.video&&RpiClips.snapFor(it,recDay());if(s)await API.post('/api/files/delete',{path:s.path});
+  toast('Smazáno');recQueue.forget(it);if(RC.sel?.path===it.path)recShow(null);loadFiles();recLoad();
 }
 async function saveCam(btn){
   const [w,h]=val('cam-res').split('x').map(Number);

@@ -1432,7 +1432,9 @@ class WebuiModule(BaseModule):
             return (html.replace("<!-- INITIAL_PAGE -->",
                                  f'<script>window.__INITIAL_PAGE__="{initial_page}";'
                                  f'window.__PERMS__={json.dumps(rights.PERM_NAMES, ensure_ascii=False)};</script>')
-                        .replace("<!-- I18N -->", _i18n_scripts()))
+                        .replace("<!-- I18N -->", _i18n_scripts())
+                        .replace("<!-- CLIPS -->", '<script id="clips-js">'
+                                 + html_path.with_name("clips.js").read_text(encoding="utf-8") + "</script>"))
         except Exception as e:
             return f"<html><body><h1>Dashboard load error: {e}</h1></body></html>"
 

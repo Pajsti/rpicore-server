@@ -122,7 +122,7 @@ It works on a phone too and can be installed as an app. Pictures show made-up da
 |---|---|
 | **Overview** | load of the Pi, room climate (values or graphs of any part of the stored history), feeder, camera, now playing |
 | **Feeder** | feed now, daily or N-day feeding plan, pulse timing, relay test, history |
-| **Camera** | live view, Away/Home mode, motion clips with detection zones, microphone and intercom, focus / exposure, recordings |
+| **Camera** | live view, Away/Home mode, motion clips with detection zones, microphone and intercom, focus / exposure, player of recordings with a day line and marked motion |
 | **Media** | player with covers, queue, radio, library, sound outputs, Spotify Connect, Bluetooth receiver (phone → Pi) |
 | **Smart home** | Home Assistant, sensors, MQTT, rules on values |
 | **Automation** | rules with several conditions and actions, physical buttons with multi-press, GPIO |

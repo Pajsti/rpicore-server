@@ -55,6 +55,9 @@
     counted('souborů|soubory|soubor', 'file'),
     counted('složek|složky|složka', 'folder'),
     counted('cyklů|cykly|cyklus', 'cycle'),
+    counted('záznamů|záznamy|záznam', 'recording'),
+    counted('snímků|snímky|snímek', 'snapshot'),
+    counted('dní|dny|den', 'day'),
   ];
   function counted(forms, en) {
     return [new RegExp('(\\d+) (?:' + forms + ')(?!\\p{L})', 'gu'), function (m, n) { return n + ' ' + en + (n === '1' ? '' : 's'); }];
