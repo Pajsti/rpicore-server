@@ -240,9 +240,10 @@ class Tunnel(unittest.TestCase):
         got = read(); door = f"http://localhost:{t._doors[self.port].port}"
         self.assertEqual(got, [door, "ssh://localhost:22", "http://localhost:8888", door, "http_status:404"])
         self.assertIn("ssh://localhost:22", str(t.log.warning.call_args)); self.assertEqual(cf["extra_ingress"][0]["service"], f"http://127.0.0.1:{self.port}")
-        t._config["cloudflare"]["access"] = {"enabled": True, "team": ""}; self.assertEqual(read()[3], door, "without a team Access does nothing")
-        t._config["cloudflare"]["access"]["team"] = "x"; self.assertEqual(read(), [door, "ssh://localhost:22", "http://localhost:8888", f"http://localhost:{self.port}", "http_status:404"])
-        t._config["auth"]["users"] = []; t._config["cloudflare"]["access"]["enabled"] = False; t._status = ModuleStatus.RUNNING
+        cf["access"] = {"enabled": True, "team": "x"}                       # left from an older version
+        t = self.tunnel(cloudflare=cf); t.set_login(NAME, PW); got = read()
+        self.assertEqual(got[3], f"http://localhost:{t._doors[self.port].port}"); self.assertNotIn("originRequest", (home / "c.yml").read_text())
+        t._config["auth"]["users"] = []; t._status = ModuleStatus.RUNNING
         self.assertRaisesRegex(RuntimeError, "jméno a heslo", t.add_route, "new", "/new", self.port)
         self.assertEqual(len(t.list_routes()), 2, "a route that would stop the tunnel isn't stored"); t._status = ModuleStatus.STOPPED
 

@@ -58,12 +58,6 @@ DEFAULTS: dict[str, Any] = {
         ],
         # Raw extra ingress rules appended before the catch-all
         "extra_ingress": [],
-        # Basic-auth via Cloudflare Access (free, no password mgmt on Pi needed)
-        "access": {
-            "enabled":  False,
-            "team":     "",           # your-team.cloudflareaccess.com
-            "policy":   "one-time-pin",  # one-time-pin | google | github | etc.
-        },
     },
 
     # ── ngrok ─────────────────────────────────────────────────────────────────
@@ -86,7 +80,7 @@ DEFAULTS: dict[str, Any] = {
         "enabled":  True,
         "users":    [],               # [{username, password_hash}]
         # The browser asks for it before it gets to the service (door.py). Not for what has a login of
-        # its own (the dashboard, the web server of the dev module) and not with Cloudflare Access.
+        # its own (the dashboard, the web server of the dev module).
     },
 }
 
@@ -248,12 +242,7 @@ class TunnelModule(BaseModule):
                 "service":  f"http://localhost:{route['port']}",
             })
 
-        # Cloudflare Access asks by itself, but only where the rule has a host name
-        access_cfg = cfg.get("access", {})
-        access = bool(access_cfg.get("enabled") and access_cfg.get("team"))
         for rule in ingress:
-            if access and "hostname" in rule:
-                continue
             service = str(rule.get("service", ""))
             here = re.fullmatch(r"http://(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?/?", service)
             if here:
@@ -269,19 +258,6 @@ class TunnelModule(BaseModule):
             "credentials-file": creds,
             "ingress":          ingress,
         }
-
-        # Cloudflare Access (zero-trust auth, no Pi-side password needed)
-        if access:
-            config["ingress"] = [
-                {**rule, "originRequest": {
-                    "access": {
-                        "required":    True,
-                        "teamName":    access_cfg["team"],
-                        "audTag":      [],
-                    }
-                }} if "hostname" in rule else rule
-                for rule in ingress
-            ]
 
         conf_path = Path(cfg["config_path"]).expanduser()
         conf_path.parent.mkdir(parents=True, exist_ok=True)

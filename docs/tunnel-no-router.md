@@ -67,8 +67,6 @@ rpicore tunnel login petr                     # zeptá se na heslo
 rpicore config tunnel auth.enabled false      # bez přihlášení: uvidí ji každý, kdo zná adresu
 ```
 
-Se zapnutým Cloudflare Access se ptá Cloudflare a tohle přihlášení se nepoužije.
-
 ---
 
 ## Varianta B — BEZ účtu, okamžité URL (testování)
@@ -101,26 +99,6 @@ Free tier: 1 tunel, náhodná subdoména, mění se po restartu.
 
 ---
 
-## Cloudflare Access — heslo BEZ základní auth na Pi
-
-Místo hesla přímo na Pi můžeš použít **Cloudflare Access** (zdarma do 50 uživatelů):
-
-- přihlášení přes Google / GitHub / OTP email
-- žádná hesla neukládáš na Pi
-- vše řeší Cloudflare před tunelem
-
-```bash
-rpicore config tunnel cloudflare.access.enabled true
-rpicore config tunnel cloudflare.access.team "tvuj-team.cloudflareaccess.com"
-rpicore config tunnel cloudflare.access.policy "one-time-pin"
-rpicore tunnel reload
-```
-
-Pak v Cloudflare dashboardu (Zero Trust → Access → Applications) přidáš aplikaci
-a nastavíš kdo má přístup.
-
----
-
 ## Autostart při bootu
 
 ```bash
@@ -142,6 +120,6 @@ rpicore config tunnel auto_start true
 | Router forwarding | ❌ nepotřeba | ❌ nepotřeba | ❌ nepotřeba |
 | Vlastní doména | ✅ | ❌ náhodná | ❌ náhodná |
 | Trvalé URL | ✅ | ❌ | ❌ po restartu se mění |
-| Heslo/auth | jméno a heslo, nebo CF Access (zdarma) | jméno a heslo | jméno a heslo |
+| Heslo/auth | jméno a heslo | jméno a heslo | jméno a heslo |
 | Cena | zdarma | zdarma | zdarma (1 tunel) |
 | Rychlost na Pi Zero | rychlé | rychlé | ok |

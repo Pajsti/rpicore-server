@@ -32,7 +32,7 @@ SECTIONS: dict[str, dict[str, str]] = {
     "network": {"pihole": "Pi-hole", "vpn": "WireGuard VPN", "hotspot": "Wi-Fi hotspot"},
     "smarthome": {"ha": "Home Assistant", "sensors": "Čidla na Pi", "sensors.dht22": "Čidlo DHT22", "sensors.bmp280": "Čidlo BMP280", "mqtt": "MQTT"},
     "storage": {"smb": "Sdílení souborů (Samba)"},
-    "tunnel": {"cloudflare": "Cloudflare", "cloudflare.access": "Cloudflare Access", "ngrok": "ngrok", "bore": "bore", "auth": "Přihlášení"},
+    "tunnel": {"cloudflare": "Cloudflare", "ngrok": "ngrok", "bore": "bore", "auth": "Přihlášení"},
     "utility": {"throttle": "Hlídání zátěže", "throttle.costs": "Náročnost modulů", "climate": "Čidlo klimatu"},
 }
 
@@ -153,7 +153,6 @@ FIELDS: dict[str, dict[str, Field]] = {
         "cloudflare.tunnel_name": F("Název tunelu"), "cloudflare.tunnel_id": F("ID tunelu"), "cloudflare.domain": F("Doména"),
         "cloudflare.credentials_file": F("Soubor s přihlašovacími údaji"), "cloudflare.config_path": F("Soubor s nastavením"),
         "cloudflare.routes": F("Zveřejněné služby", use="rpicore tunnel route"), "cloudflare.extra_ingress": F("Další pravidla", use="soubor config.yaml"),
-        "cloudflare.access.enabled": F("Vyžadovat přihlášení"), "cloudflare.access.team": F("Tým"), "cloudflare.access.policy": F("Způsob přihlášení"),
         "ngrok.authtoken": F("Token"), "ngrok.port": F("Zveřejněný port"), "ngrok.region": F("Oblast"), "ngrok.subdomain": F("Subdoména"),
         "ngrok.config_path": F("Soubor s nastavením"),
         "bore.server": F("Server"), "bore.port": F("Zveřejněný port"), "bore.secret": F("Tajný klíč"),

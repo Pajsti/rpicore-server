@@ -212,10 +212,6 @@ modules:
           path: /files
           port: 8000
       extra_ingress: []
-      access:
-        enabled: false
-        team: ""
-        policy: one-time-pin
     ngrok:
       authtoken: ""
       port: 8000
