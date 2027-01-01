@@ -1345,6 +1345,15 @@ def tunnel_quick(ctx, port, yes):
     _ok(f"Adresa: {_client(ctx).call('tunnel', 'quick_tunnel', port, timeout=120)}")
 
 
+@tunnel.command("login")
+@click.argument("name")
+@_ctx
+def tunnel_login(ctx, name):
+    """Nastaví jméno a heslo, na které se tunel zeptá u služeb bez vlastního přihlášení."""
+    _client(ctx).call("tunnel", "set_login", name, _new_password("Heslo"))
+    _ok("Přihlášení nastaveno, platí hned")
+
+
 route = _group(tunnel, "route", "Zveřejněné služby.", _route_list)
 
 
@@ -1559,6 +1568,15 @@ def password(ctx, gateway):
 # ── vývoj ─────────────────────────────────────────────────────────────────────
 
 dev = _group(cli, "dev", "Skripty, procesy a uložené hodnoty.")
+
+
+@dev.command("login")
+@click.argument("name")
+@_ctx
+def dev_login(ctx, name):
+    """Nastaví jméno a heslo pro webový server."""
+    _client(ctx).call("dev", "set_login", name, _new_password("Heslo"))
+    _ok("Přihlášení nastaveno, platí hned")
 
 
 @dev.command("scripts")

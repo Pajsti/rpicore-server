@@ -209,6 +209,7 @@ and `cast camera DEVICE`.
 |---|---|
 | `rpicore tailscale` | what is on; `funnel`, `lan`, `exit` take `on\|off` |
 | `rpicore tunnel quick 8888` | a temporary public address without an account; `rpicore stop tunnel` ends it |
+| `rpicore tunnel login NAME` | name and password the tunnel asks for in front of services without a login of their own |
 | `rpicore tunnel cloudflare login` | then `create NAME`, `dns HOST`, `list`, `delete NAME` |
 | `rpicore tunnel route add panel / 8888` | publish a service through your Cloudflare tunnel |
 
@@ -241,6 +242,7 @@ and plug it back in.
 | `rpicore shell` | interactive mode: commands without `rpicore`, Tab completes, arrows = history |
 | `rpicore call MODULE` | methods of a module; `rpicore call media set_volume 40` calls one |
 | `rpicore run script.py` | run a Python script with a ready `rpicore` client |
+| `rpicore dev login NAME` | name and password for the web server of the `dev` module |
 | `rpicore dev scripts` / `dev script backup.py` | scripts in the folder on the Pi |
 | `rpicore dev start NAME "COMMAND"` | run a process in the background; `ps`, `output NAME`, `stop NAME` |
 | `rpicore dev kv KEY VALUE` | remember a value between scripts |

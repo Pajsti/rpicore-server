@@ -159,6 +159,10 @@ modules:
       host: "0.0.0.0"
       port: 8000
       root_dir: ~/www
+      auth:                  # the browser asks for it; set it in the dashboard or: rpicore dev login NAME
+        enabled: true
+        username: ""
+        password_hash: ""
     webhook:
       enabled: false
       path: /webhook
@@ -221,7 +225,7 @@ modules:
       server: bore.pub
       port: 8000
       secret: ""
-    auth:
+    auth:                    # asked for before a service without a login of its own: rpicore tunnel login NAME
       enabled: true
       users: []
 

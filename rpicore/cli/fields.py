@@ -24,7 +24,7 @@ _DIR = "složka na Pi"
 SECTIONS: dict[str, dict[str, str]] = {
     "automation": {"gpio": "Piny GPIO"},
     "camera": {"motion": "Detekce pohybu", "clips": "Klipy", "controls": "Obraz", "audio": "Mikrofon", "intercom": "Interkom"},
-    "dev": {"http": "Webový server", "webhook": "Webhook"},
+    "dev": {"http": "Webový server", "http.auth": "Přihlášení", "webhook": "Webhook"},
     "googlecast": {"cast_stream": "Automatické vysílání"},
     "media": {"mpd": "Přehrávač MPD", "spotify": "Spotify Connect", "spotify.soloist": "Spotify Soloist", "usb_dac": "Zvuková karta USB (DAC)",
               "cast_receiver": "Přijímač Google Cast", "bluetooth": "Bluetooth reproduktor",
@@ -76,6 +76,8 @@ FIELDS: dict[str, dict[str, Field]] = {
     "dev": {
         "scripts_dir": F("Složka skriptů", _DIR), "http.enabled": F("Webový server"), "http.host": F("Adresa, na které poslouchá"),
         "http.port": F("Port"), "http.root_dir": F("Kořenová složka", _DIR),
+        "http.auth.enabled": F("Chtít jméno a heslo"), "http.auth.username": F("Jméno", use="rpicore dev login"),
+        "http.auth.password_hash": F("Heslo", use="rpicore dev login"),
         "webhook.enabled": F("Webhook"), "webhook.path": F("Cesta"), "webhook.secret": F("Tajný klíč"),
         "kv_store": F("Uložené hodnoty", use="rpicore dev kv"), "processes": F("Procesy", use="rpicore dev ps"),
     },
@@ -155,7 +157,7 @@ FIELDS: dict[str, dict[str, Field]] = {
         "ngrok.authtoken": F("Token"), "ngrok.port": F("Zveřejněný port"), "ngrok.region": F("Oblast"), "ngrok.subdomain": F("Subdoména"),
         "ngrok.config_path": F("Soubor s nastavením"),
         "bore.server": F("Server"), "bore.port": F("Zveřejněný port"), "bore.secret": F("Tajný klíč"),
-        "auth.enabled": F("Chtít jméno a heslo"), "auth.users": F("Uživatelé", use="soubor config.yaml"),
+        "auth.enabled": F("Chtít jméno a heslo", "u služeb bez vlastního přihlášení"), "auth.users": F("Uživatelé", use="rpicore tunnel login"),
     },
     "utility": {
         "monitor_interval": F("Měřit každých (s)"), "history_samples": F("Kolik měření si pamatovat"),

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, parse_qs
 
+from rpicore.core.basic_auth import OWN_LOGIN, BasicAuth, let_in, new_login
 from rpicore.modules.base import BaseModule, ModuleInfo, deep_merge
 
 # same icon as the dashboard, inlined — this server has no /favicon.ico route
@@ -40,11 +41,13 @@ DEFAULTS: dict[str, Any] = {
         "host":     "0.0.0.0",
         "port":     8000,
         "root_dir": "~/www",
+        # the browser asks for it; without a password set nothing is served
+        "auth": {"enabled": True, "username": "", "password_hash": ""},
     },
     "webhook": {
         "enabled":  False,
         "path":     "/webhook",
-        "secret":   "",          # HMAC-SHA256 secret, empty = no auth
+        "secret":   "",          # HMAC-SHA256 secret, empty = the login of the web server
     },
     "scripts_dir":  "~/scripts",
     "kv_store":     {},          # in-memory key-value store
@@ -60,7 +63,12 @@ class _DevHTTPHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def _let_in(self) -> bool:
+        return not self.dev_module.asks_login() or let_in(self, self.dev_module.auth)
+
     def do_GET(self):
+        if not self._let_in():
+            return
         from urllib.parse import unquote
         root = Path(self.dev_module._config["http"]["root_dir"]).expanduser().resolve()
         path = unquote(urlparse(self.path).path).lstrip("/")
@@ -123,6 +131,9 @@ class _DevHTTPHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         import json, hmac, hashlib
         cfg_wh = self.dev_module._config["webhook"]
+        signed = self.path == cfg_wh.get("path", "/webhook") and cfg_wh.get("enabled") and cfg_wh.get("secret")
+        if not signed and not self._let_in():        # a signature is a login of its own
+            return
         if self.path == cfg_wh.get("path", "/webhook") and cfg_wh.get("enabled"):
             length = int(self.headers.get("Content-Length", 0))
             body = self.rfile.read(length)
@@ -175,6 +186,7 @@ class DevModule(BaseModule):
         self._stop_event = threading.Event()
         self._threads: list[threading.Thread] = []
         self._script_results: dict[str, dict] = {}
+        self.auth = BasicAuth(lambda: [self._config["http"].get("auth") or {}])
 
         # ensure dirs
         Path(self._config["http"]["root_dir"]).expanduser().mkdir(parents=True, exist_ok=True)
@@ -193,6 +205,7 @@ class DevModule(BaseModule):
     def stop(self) -> None:
         self._stop_event.set()
         if self._http_server:
+            OWN_LOGIN.pop(self._http_server.server_address[1], None)
             self._http_server.shutdown()
             self._http_server.server_close()
             self._http_server = None
@@ -217,11 +230,20 @@ class DevModule(BaseModule):
             self.log.error("HTTP server can't use port %s: %s", p, exc)
             raise RuntimeError("Port souborového serveru už používá jiný program") from exc
         self._http_server.daemon_threads = True
+        OWN_LOGIN[self._http_server.server_address[1]] = self.asks_login
         t = threading.Thread(target=self._http_server.serve_forever,
                              daemon=True, name="dev-http")
         t.start()
         self._threads.append(t)
         self.log.info("HTTP server at http://%s:%s", h, p)
+
+    def asks_login(self) -> bool:
+        return bool((self._config["http"].get("auth") or {}).get("enabled", True))
+
+    def set_login(self, username: str, password: str) -> None:
+        """Name and password for the web server. They hold at once, also for who is signed in with the old ones."""
+        self._config["http"]["auth"] = {"enabled": self.asks_login(), **new_login(username, password)}
+        self._persist("http")
 
     def set_http_root(self, path: str) -> None:
         Path(path).expanduser().mkdir(parents=True, exist_ok=True)

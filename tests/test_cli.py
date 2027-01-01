@@ -166,8 +166,17 @@ class Commands(unittest.TestCase):
         self.assertEqual(sorted(missing), sorted([
             "feed status"] * 0 + ["button list", "button on", "camera files get", "camera status", "cast list", "home status", "job list", "job on",
             "media bt status", "media radio list", "media status", "network pihole status", "rule list", "storage share list", "storage user add",
-            "storage user list", "system poweroff", "tailscale exit", "tailscale status", "tunnel status", "access list"]))
+            "storage user list", "system poweroff", "tailscale exit", "tailscale status", "tunnel status", "access list",
+            "dev login", "tunnel login"]))                         # they ask for a password, see below
         self.assertTrue(commands)
+
+    def test_login_of_the_web_server_and_the_tunnel(self):
+        for module in ("dev", "tunnel"):
+            c = FakeClient()
+            with mock.patch.object(c, "call", wraps=c.call) as call, mock.patch("rpicore.cli.commands._client", return_value=c):
+                r = CliRunner().invoke(cli, [module, "login", "petr"], input="dlouhé heslo\ndlouhé heslo\n")
+            self.assertEqual(r.exit_code, 0, r.output); self.assertNotIn("dlouhé", r.output)
+            call.assert_called_once_with(module, "set_login", "petr", "dlouhé heslo")
 
     def test_right_values_are_sent(self):
         for line, want in (("media queue play 3", ("media", "queue_play", 2)), ("media seek 1:30", ("media", "seek", 90.0)),

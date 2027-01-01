@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, parse_qs, quote
+from rpicore.core import basic_auth
 from rpicore.core.files import write_atomic
 from rpicore.core.http_server import LOOPBACK as _LOOPBACK, BoundedServer as _Server
 from rpicore.modules.base import BaseModule, ModuleInfo, num, why
@@ -98,20 +99,11 @@ def _sha256(s: str) -> str:
 
 
 def _hash_password(pw: str) -> str:
-    salt = secrets.token_bytes(16)
-    dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, PBKDF2_ROUNDS)
-    return f"pbkdf2${salt.hex()}${dk.hex()}"
+    return basic_auth.hash_password(pw, PBKDF2_ROUNDS)
 
 
 def _verify_password(pw: str, stored: str) -> bool:
-    if stored.startswith("pbkdf2$"):
-        try:
-            _, salt, dk = stored.split("$", 2)
-            calc = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), PBKDF2_ROUNDS)
-            return hmac.compare_digest(calc.hex(), dk)
-        except ValueError:
-            return False
-    return hmac.compare_digest(_sha256(pw), stored)   # legacy unsalted sha256
+    return basic_auth.verify_password(pw, stored, PBKDF2_ROUNDS)
 
 
 def _redact(cfg: Any) -> Any:
@@ -1774,8 +1766,9 @@ class WebuiModule(BaseModule):
         kwargs = body.get("kwargs", {}) or {}
         if not mgr: return {"ok": False, "error": "no manager"}
         if module not in mgr._loaded:
-            # a tunnel without an account needs no settings, and without them the module can't be started
-            if module != "tunnel" or method not in ("quick_tunnel", "add_route", "remove_route"):
+            # a tunnel without an account needs no settings, and without them the module can't be started;
+            # a login is set before the first start
+            if method not in {"tunnel": ("quick_tunnel", "add_route", "remove_route", "set_login"), "dev": ("set_login",)}.get(module, ()):
                 return {"ok": False, "error": f"Modul '{module}' není načtený"}
             mgr.load(module)
         mod = mgr._loaded[module]

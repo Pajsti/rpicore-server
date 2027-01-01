@@ -36,7 +36,9 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
+from rpicore.core.basic_auth import OWN_LOGIN, BasicAuth, new_login
 from rpicore.modules.base import BaseModule, ModuleInfo, ModuleStatus, check_num, deep_merge
+from rpicore.modules.tunnel.door import Door
 
 DEFAULTS: dict[str, Any] = {
     "backend":   "cloudflare",       # cloudflare | ngrok | bore
@@ -83,8 +85,8 @@ DEFAULTS: dict[str, Any] = {
     "auth": {
         "enabled":  True,
         "users":    [],               # [{username, password_hash}]
-        # Used when Cloudflare Access is NOT enabled — injects basic-auth
-        # via a tiny auth proxy running locally before cloudflared
+        # The browser asks for it before it gets to the service (door.py). Not for what has a login of
+        # its own (the dashboard, the web server of the dev module) and not with Cloudflare Access.
     },
 }
 
@@ -109,7 +111,8 @@ class TunnelModule(BaseModule):
         super().__init__(deep_merge(DEFAULTS, config), event_bus)
 
         self._proc: subprocess.Popen | None = None
-        self._auth_proc: subprocess.Popen | None = None
+        self._doors: dict[int, Door] = {}                # port of the service → the login in front of it
+        self._auth = BasicAuth(lambda: self._config["auth"].get("users"))
         self._stop_event = threading.Event()
         self._threads: list[threading.Thread] = []
         self._public_url: str = ""
@@ -118,6 +121,7 @@ class TunnelModule(BaseModule):
 
     def start(self) -> None:
         self._stop_event.clear()
+        self._close_doors()
         backend = self._config["backend"]
 
         if backend == "cloudflare":
@@ -133,20 +137,57 @@ class TunnelModule(BaseModule):
 
     def stop(self) -> None:
         self._stop_event.set()
-        for proc in (self._proc, self._auth_proc):      # also a quick tunnel
-            if proc and proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+        proc = self._proc                               # also a quick tunnel
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
         self._proc = None
-        self._auth_proc = None
+        self._close_doors()
         self._public_url = ""
         for t in self._threads:
             t.join(timeout=2)
         self._threads.clear()
         self.log.info("Tunnel stopped")
+
+    # ── login in front of the services ────────────────────────────────────────
+
+    def _asks(self, port: int) -> bool:
+        """Does the tunnel ask for a name and password before it lets anybody to this port?"""
+        if not self._config["auth"].get("enabled", True) or port == self._panel_port():
+            return False
+        own = OWN_LOGIN.get(port)
+        return not (own and own())
+
+    def _panel_port(self) -> int:
+        return int(self._setting_of("webui", "port", 8888) or 8888)
+
+    def _way_to(self, port: int, anonymous: bool = False) -> int:
+        """The port to give to the program of the tunnel for the service on *port*.
+        *anonymous* = the tunnel passes on raw data, so the visitor could pretend to be a device at home."""
+        port = int(port)
+        self._check_login(port)
+        if port == self._panel_port() and not anonymous:
+            return port
+        if port not in self._doors:
+            self._doors[port] = Door(port, self._auth, lambda: self._asks(port), anonymous)
+        return self._doors[port].port
+
+    def _check_login(self, port: int) -> None:
+        if self._asks(int(port)) and not self._auth.users():
+            raise RuntimeError("Nastav pro tunel jméno a heslo, nebo přihlášení vypni")
+
+    def _close_doors(self) -> None:
+        for door in self._doors.values():
+            door.close()
+        self._doors = {}
+
+    def set_login(self, username: str, password: str) -> None:
+        """Name and password that the tunnel asks for. They replace the old ones at once."""
+        self._config["auth"]["users"] = [new_login(username, password)]
+        self._persist("auth")
 
     # ── Cloudflare Tunnel ─────────────────────────────────────────────────────
 
@@ -197,7 +238,7 @@ class TunnelModule(BaseModule):
 
         # Extra raw ingress first
         for rule in cfg.get("extra_ingress", []):
-            ingress.append(rule)
+            ingress.append(dict(rule))
 
         # Path-based routes (all on same hostname)
         for route in routes:
@@ -206,6 +247,19 @@ class TunnelModule(BaseModule):
                 "path":     route.get("path", "/"),
                 "service":  f"http://localhost:{route['port']}",
             })
+
+        # Cloudflare Access asks by itself, but only where the rule has a host name
+        access_cfg = cfg.get("access", {})
+        access = bool(access_cfg.get("enabled") and access_cfg.get("team"))
+        for rule in ingress:
+            if access and "hostname" in rule:
+                continue
+            service = str(rule.get("service", ""))
+            here = re.fullmatch(r"http://(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?/?", service)
+            if here:
+                rule["service"] = f"http://localhost:{self._way_to(here[1] or 80)}"
+            elif self._config["auth"].get("enabled", True) and "://" in service:
+                self.log.warning("The tunnel doesn't ask for a password in front of %s, only in front of http on this Pi", service)
 
         # Mandatory catch-all
         ingress.append({"service": "http_status:404"})
@@ -217,8 +271,7 @@ class TunnelModule(BaseModule):
         }
 
         # Cloudflare Access (zero-trust auth, no Pi-side password needed)
-        access_cfg = cfg.get("access", {})
-        if access_cfg.get("enabled") and access_cfg.get("team"):
+        if access:
             config["ingress"] = [
                 {**rule, "originRequest": {
                     "access": {
@@ -318,6 +371,8 @@ class TunnelModule(BaseModule):
         if any(r["service"] == service for r in routes):            # they are removed by the name
             raise ValueError("Služba s tímhle názvem už v seznamu je")
         port = int(float(port))
+        if self._reloads():
+            self._check_login(port)                                 # or the tunnel wouldn't come up again
         self._config["cloudflare"]["routes"] = [
             *routes, {"service": service, "path": path.rstrip("/") or "/", "port": port}]
         self._persist("cloudflare")
@@ -335,12 +390,13 @@ class TunnelModule(BaseModule):
     def list_routes(self) -> list[dict]:
         return list(self._config["cloudflare"]["routes"])
 
+    def _reloads(self) -> bool:
+        return bool(self._status == ModuleStatus.RUNNING and self._config["backend"] == "cloudflare"
+                    and self._config["cloudflare"].get("tunnel_id"))
+
     def _reload_if_running(self) -> None:
-        from rpicore.modules.base import ModuleStatus
-        if (self._status == ModuleStatus.RUNNING and self._config["backend"] == "cloudflare"
-                and self._config["cloudflare"].get("tunnel_id")):
-            self._write_cf_config()
-            self.restart()
+        if self._reloads():
+            self.restart()                                          # writes the settings of cloudflared too
 
     # ── ngrok ─────────────────────────────────────────────────────────────────
 
@@ -354,13 +410,14 @@ class TunnelModule(BaseModule):
             raise RuntimeError("Chybí program ngrok, návod k instalaci je v logu")
 
         cfg = self._config["ngrok"]
+        port = self._way_to(cfg["port"])
         if cfg.get("authtoken"):
             subprocess.run(
                 ["ngrok", "config", "add-authtoken", cfg["authtoken"]],
                 check=True, capture_output=True
             )
 
-        args = ["ngrok", "http", str(cfg["port"]),
+        args = ["ngrok", "http", str(port),
                 "--region", cfg.get("region", "eu"),
                 "--log", "stdout"]
         if cfg.get("subdomain"):
@@ -413,7 +470,7 @@ class TunnelModule(BaseModule):
             raise RuntimeError("Chybí program bore, návod k instalaci je v logu")
 
         cfg = self._config["bore"]
-        args = ["bore", "local", str(cfg["port"]),
+        args = ["bore", "local", str(self._way_to(cfg["port"], anonymous=True)),
                 "--to", cfg["server"]]
         if cfg.get("secret"):
             args += ["--secret", cfg["secret"]]
@@ -485,14 +542,16 @@ class TunnelModule(BaseModule):
             raise RuntimeError("Chybí program cloudflared, návod k instalaci je v logu")
 
         port = int(port)
+        self._check_login(port)
         # replace a previous quick tunnel instead of leaking it
         old, self._proc, self._public_url = self._proc, None, ""
         if old and old.poll() is None:
             old.terminate()
+        self._close_doors()
         self._stop_event.clear()
         self.log.info("Starting quick tunnel (no account) on port %d…", port)
         self._proc = proc = subprocess.Popen(
-            ["cloudflared", "tunnel", "--no-autoupdate", "--url", f"http://localhost:{port}"],
+            ["cloudflared", "tunnel", "--no-autoupdate", "--url", f"http://localhost:{self._way_to(port)}"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

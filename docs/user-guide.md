@@ -244,11 +244,15 @@ an address of a video, music or radio.
 
 ## Tunnel
 
-![Quick tunnel, Cloudflare Tunnel and paths](images/tunnel.webp)
+![Quick tunnel, sign-in, Cloudflare Tunnel and paths](images/tunnel.webp)
 
 Publishes the dashboard or another service on the internet without touching the router. A **quick tunnel** needs no account,
 but its address changes every time. A **Cloudflare Tunnel** uses your own domain. See
 [Tunnel without router access](tunnel-no-router.md).
+
+**Sign-in**: the tunnel asks for this name and password, in the browser's own window, before it lets anybody to a service
+that has no sign-in of its own. The dashboard and the file server from *Development* ask by themselves. Without a name and
+password the tunnel doesn't publish such a service and says why.
 
 ## Monitor
 
@@ -263,6 +267,8 @@ but its address changes every time. A **Cloudflare Tunnel** uses your own domain
 ## Development, Logs and Terminal
 
 - **Development**: a simple file server, scripts from `~/scripts`, and processes that keep running in the background.
+  The browser asks for a name and password before it shows anything from the server, then the site works as without it.
+  Set them in the same card. Until then the server shows only a message. The switch turns the sign-in off.
 - **Logs**: what RPIcore writes, live. Filter by a word or show only errors.
 - **Terminal**: runs a command on the Pi with administrator rights and prints the result. A command may take up to 60 s.
 

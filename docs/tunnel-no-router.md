@@ -57,6 +57,20 @@ rpicore shell
 
 ---
 
+## Jméno a heslo
+
+Tunel se zeptá na jméno a heslo u každé služby, která vlastní přihlášení nemá. Panel RPIcore a webový server modulu
+`dev` se ptají samy. Dokud jméno a heslo nenastavíš, tunel takovou službu nezveřejní.
+
+```bash
+rpicore tunnel login petr                     # zeptá se na heslo
+rpicore config tunnel auth.enabled false      # bez přihlášení: uvidí ji každý, kdo zná adresu
+```
+
+Se zapnutým Cloudflare Access se ptá Cloudflare a tohle přihlášení se nepoužije.
+
+---
+
 ## Varianta B — BEZ účtu, okamžité URL (testování)
 
 Nepotřebuješ nic, jen nainstalovaný cloudflared:
@@ -128,6 +142,6 @@ rpicore config tunnel auto_start true
 | Router forwarding | ❌ nepotřeba | ❌ nepotřeba | ❌ nepotřeba |
 | Vlastní doména | ✅ | ❌ náhodná | ❌ náhodná |
 | Trvalé URL | ✅ | ❌ | ❌ po restartu se mění |
-| Heslo/auth | CF Access (zdarma) | žádná | ngrok dashboard |
+| Heslo/auth | jméno a heslo, nebo CF Access (zdarma) | jméno a heslo | jméno a heslo |
 | Cena | zdarma | zdarma | zdarma (1 tunel) |
 | Rychlost na Pi Zero | rychlé | rychlé | ok |

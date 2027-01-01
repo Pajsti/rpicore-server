@@ -425,7 +425,7 @@ class TunnelTest(NewHome):
     URL = "|  https://happy-fish.trycloudflare.com  |"
 
     def module(self, **cfg):
-        t = TU.TunnelModule(cfg, Recorder()); t.log.disabled = True
+        t = TU.TunnelModule({"auth": {"enabled": False}, **cfg}, Recorder()); t.log.disabled = True
         self.addCleanup(setattr, t.log, "disabled", False); self.addCleanup(t.stop)
         p = mock.patch.object(TU.shutil, "which", return_value="/bin/x"); p.start(); self.addCleanup(p.stop)
         return t

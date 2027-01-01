@@ -3037,6 +3037,9 @@ PAGES.tunnel=async el=>{
     <div class="grid">
     ${cardRo('console','Rychlý tunel (bez účtu)','zap',`<div class="note small">Vytvoří dočasnou adresu *.trycloudflare.com pro tento panel. Po restartu se změní.</div>
       <div class="btns"><button class="btn pri" onclick="quickTunnel(this)">${icon('zap')}Vytvořit adresu</button></div>`)}
+    ${cardRo('console','Přihlášení','lock',`<div class="note small">Platí pro služby, které vlastní přihlášení nemají. Panel RPIcore a server z Vývoje se ptají samy.</div>
+      ${loginForm('tun',{...((cfg.auth||{}).users||[])[0],enabled:(cfg.auth||{}).enabled},'Prohlížeč se zeptá na jméno a heslo')}
+      <div class="btns"><button class="btn pri" onclick="saveTunLogin(this)">Uložit</button></div>`)}
     ${cardRo('console','Cloudflare Tunnel','link',`<div class="fg">${fld('Název tunelu',inp('cf-n',cf.tunnel_name||''))}${fld('ID tunelu',inp('cf-id',cf.tunnel_id||'','placeholder="xxxxxxxx-xxxx-…"'))}${fld('Doména',inp('cf-dom',cf.domain||'','placeholder="doma.mojedomena.cz"'))}${fld('Soubor s přihlašovacími údaji',inp('cf-creds',cf.credentials_file||''))}</div>
       <div class="btns"><button class="btn pri" onclick="saveTunnel(this)">${tunActive()?'Uložit a restartovat':'Uložit'}</button></div>`)}
     </div>
@@ -3045,6 +3048,16 @@ PAGES.tunnel=async el=>{
       <div class="btns"><button class="btn pri" onclick="addTunnelRoute(this)">${icon('plus')}Přidat</button></div>`)}
   </div>`;
 };
+/** login by the browser's own window: a switch, a name and a password; the stored password is never shown */
+const loginForm=(id,a,label)=>`${tg(id+'-auth',a.enabled!==false,label,a.password_hash?'':'Heslo ještě není nastavené')}
+  <div class="fg">${fld('Jméno',inp(id+'-user',a.username||'','autocomplete="off"'))}${fld('Heslo',inp(id+'-pw','',`type="password" autocomplete="new-password" placeholder="${a.password_hash?'beze změny':'aspoň 10 znaků'}"`))}</div>`;
+async function saveLogin(mod,id,was,cfg,btn,msg){
+  const user=val(id+'-user').trim(),pw=val(id+'-pw'),set=pw||user!==(was.username||'');
+  if(set&&pw.length<10){toast(pw?'Heslo musí mít aspoň 10 znaků':'Ke změně jména zadej i heslo','err');return;}
+  if(set&&await run(mod,'set_login',[user,pw])===undefined)return;
+  if(await saveCfg(mod,cfg,btn,msg)&&set)render();
+}
+const saveTunLogin=async btn=>saveLogin('tunnel','tun',((await API.cfg('tunnel')).auth?.users||[])[0]||{},{'auth.enabled':chk('tun-auth')},btn,'Uloženo');
 const tunActive=()=>hasPerm('modules:tunnel')&&['running','error'].includes(modStatus('tunnel'));
 async function saveTunnel(btn){if(await saveCfg('tunnel',{'cloudflare.tunnel_name':val('cf-n'),'cloudflare.tunnel_id':val('cf-id'),'cloudflare.domain':val('cf-dom'),'cloudflare.credentials_file':val('cf-creds')},btn)&&tunActive())modAct('restart','tunnel');}
 async function addTunnelRoute(btn){if(await busy(btn,()=>run('tunnel','add_route',[val('tr-svc').trim(),val('tr-path').trim()||'/',val('tr-port')],'Cesta přidána'))!==undefined)render();}
@@ -3065,6 +3078,7 @@ PAGES.dev=async el=>{
   el.innerHTML=modHeader('dev')+`<div class="stack"><div class="grid">
     ${cardRo('console','HTTP souborový server','globe',`${tg('http-en',http.enabled,'Zapnuto','Port '+esc(http.port||8000))}
       <div class="fg" style="margin-top:6px">${fld('Kořenová složka',inp('http-root',http.root_dir||'~/www'))}${fld('Port',inp('http-port',http.port||8000,'type="number" min="1" max="65535" inputmode="numeric"'))}</div>
+      ${loginForm('http',http.auth||{},'Prohlížeč se zeptá na jméno a heslo')}
       <div class="btns"><button class="btn pri" onclick="saveHTTP(this)">Uložit</button>${http.enabled&&isRunning('dev')?`<a class="btn" href="http://${esc(location.hostname)}:${esc(http.port||8000)}" target="_blank" rel="noopener">${icon('ext')}Otevřít</a>`:''}</div>`)}
     ${!hasPerm('console')?'':card('Skripty (~/scripts)','code',listOr(scripts.map(s=>li('file',`<span class="mono" translate="no">${esc(s)}</span>`,'',`<button class="btn sm ok" onclick="runScript(${ja(s)},this)">${icon('play')}Spustit</button>`)),isRunning('dev')?'Žádné .py skripty v ~/scripts':'Modul neběží'))}
   </div>
@@ -3074,7 +3088,12 @@ PAGES.dev=async el=>{
     <div class="btns"><button class="btn pri" onclick="startProc(this)" ${isRunning('dev')?'':'disabled'}>${icon('play')}Spustit proces</button></div>`)}
   </div>`;
 };
-async function saveHTTP(btn){await saveCfg('dev',{'http.enabled':chk('http-en'),'http.root_dir':val('http-root'),'http.port':num('http-port',8000)},btn,'Uloženo — restartuj modul');}
+async function saveHTTP(btn){
+  const c=(await API.cfg('dev')).http||{};
+  const again=chk('http-en')!==!!c.enabled||num('http-port',8000)!==+c.port;               // the folder and the login hold at once
+  await saveLogin('dev','http',c.auth||{},{'http.enabled':chk('http-en'),'http.root_dir':val('http-root'),'http.port':num('http-port',8000),'http.auth.enabled':chk('http-auth')},btn,
+    again&&isRunning('dev')?'Uloženo — restartuj modul':'Uloženo');
+}
 async function runScript(n,btn){toast('Spouštím '+trRaw(n)+'…');const r=await busy(btn,()=>run('dev','run_script',[n]));if(r)sheet(trRaw(n),`<pre class="out">${esc(r.stdout||'')}${r.stderr?'\n--- stderr ---\n'+esc(r.stderr):''}\n\nexit ${esc(r.exit_code)} · ${esc(r.duration_ms)} ms</pre>`);}
 async function startProc(btn){if(await busy(btn,()=>run('dev','start_process',[val('proc-n'),val('proc-cmd')],'Proces spuštěn')))render();}
 async function stopProc(n){if(await run('dev','stop_process',[n],'Zastaveno')!==undefined)render();}

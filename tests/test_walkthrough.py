@@ -421,7 +421,7 @@ class OtherModulesTest(Checks):
         self.assertEqual(u._api_call({"module": "tunnel", "method": "quick_tunnel", "args": [8888]})["result"], "https://x.trycloudflare.com")
 
     def test_tunnel_that_ends_says_why(self):
-        t, proc = self.make(TU.TunnelModule), FakeProc(["one", "bad token", "bye"], 1); self.addCleanup(t.stop)
+        t, proc = self.make(TU.TunnelModule, {"auth": {"enabled": False}}), FakeProc(["one", "bad token", "bye"], 1); self.addCleanup(t.stop)
         with mock.patch.object(TU.subprocess, "Popen", return_value=proc), mock.patch.object(TU.shutil, "which", return_value="/x"):
             self.assertRaises(RuntimeError, t.quick_tunnel, 1)
         self.assertIn("bad token", str(t.log.error.call_args))
